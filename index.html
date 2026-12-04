@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR Lessons</title>
+<style>
+/* VOICE: friendly classroom launcher. IDEA: a lobby of doors into VR worlds.
+   PICTURE: big colourful lesson tiles. COLOUR: deep night blue (easy on eyes in a headset), bright tiles, yellow accent.
+   TYPE: system sans, large. LAYOUT: one heading, then a grid of big tap targets. */
+:root{color-scheme:dark;--bg:#0f2235;--ink:#f3f7fb;--soft:#a9bfd3;--acc:#ffd166}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.5 system-ui,"Segoe UI",Roboto,Arial,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<!-- =====================================================================
+     YOUR LESSON LIST: this is the only part you need to edit.
+     To add a lesson: copy one line, paste it as a new line, and change the words.
+       title   = the name students see
+       file    = the exact file name you uploaded (capitals count!)
+       subject = a short label, like "Science 7"
+       about   = one short sentence
+       color   = any colour for the tile (optional)
+     Keep the commas and quote marks exactly like the examples.
+     ===================================================================== -->
+<script>
+const LESSONS = [
+  { title: "Volume Lab",      file: "Volume_Lab_VR.html",      subject: "Math 6",    about: "Fill boxes with unit cubes and discover V = length × width × height.", color: "#ff7f50" },
+  { title: "Quadratic Quest", file: "Quadratic_Quest_VR.html", subject: "Math 20-1", about: "Throw a real ball, then turn its flight into a quadratic equation.",   color: "#5b8def" },
+];
+const SITE_TITLE = "Our VR Lessons";
+</script>
+<!-- ===================== nothing below needs changing ===================== -->
+
+<style>
+header{padding:clamp(28px,5vw,56px) max(5vw,18px) 10px;max-width:1240px;margin:0 auto}
+h1{margin:0;font-size:clamp(34px,5vw,52px);line-height:1.05;text-wrap:balance}
+header p{margin:10px 0 0;color:var(--soft);max-width:60ch}
+header b{color:var(--acc)}
+</style>
+<header>
+  <h1 id="siteTitle">Our VR Lessons</h1>
+  <p>Pick a lesson. When it opens, tap the <b>VR goggles</b> button at the bottom right to step inside.</p>
+</header>
+
+<style>
+main{max-width:1240px;margin:0 auto;padding:18px max(5vw,18px) 56px;display:grid;gap:20px;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+.tile{display:flex;flex-direction:column;gap:10px;text-decoration:none;color:#10202f;background:var(--c);border-radius:22px;padding:24px;min-height:220px;position:relative;overflow:hidden;outline-offset:4px;transition:transform .15s}
+.tile:hover,.tile:focus-visible{transform:scale(1.03)}
+.tile:focus-visible{outline:4px solid var(--acc)}
+.tile .sub{font-size:15px;font-weight:700;background:rgba(255,255,255,.55);align-self:flex-start;padding:3px 12px;border-radius:99px}
+.tile h2{margin:0;font-size:30px;line-height:1.1}
+.tile p{margin:0;font-size:17px;flex:1}
+.tile .go{align-self:flex-start;background:#10202f;color:#fff;font-weight:700;padding:10px 22px;border-radius:99px;font-size:18px}
+.tile::after{content:"";position:absolute;right:-30px;top:-30px;width:120px;height:120px;border-radius:24px;background:rgba(255,255,255,.22);transform:rotate(20deg)}
+.empty{color:var(--soft)}
+</style>
+<main id="list"><p class="empty">Loading lessons…</p></main>
+
+<style>
+footer{max-width:1240px;margin:0 auto;padding:0 max(5vw,18px) 40px;color:var(--soft);font-size:15px}
+</style>
+<footer>Tip for teachers: bookmark this page on each headset so students only need one link.</footer>
+
+<script>
+{
+  const list = document.getElementById('list');
+  document.getElementById('siteTitle').textContent = SITE_TITLE;
+  document.title = SITE_TITLE;
+  list.textContent = '';
+  if (!LESSONS.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = 'No lessons yet.'; list.append(p); }
+  for (const l of LESSONS) {
+    const a = document.createElement('a');
+    a.className = 'tile'; a.href = l.file;
+    a.style.setProperty('--c', l.color || '#ffd166');
+    const sub = document.createElement('span'); sub.className = 'sub'; sub.textContent = l.subject || '';
+    const h = document.createElement('h2'); h.textContent = l.title;
+    const p = document.createElement('p'); p.textContent = l.about || '';
+    const go = document.createElement('span'); go.className = 'go'; go.textContent = 'Open lesson';
+    a.append(sub, h, p, go);
+    list.append(a);
+  }
+}
+</script>
+</body>
+</html>
