@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Volume Lab VR</title>
+<style>
+/* VOICE: friendly science-lab, Grade 6. IDEA: a classroom lab table with unit cubes.
+   PICTURE: the 3D scene itself. COLOUR: sky blue room, warm layer colours. TYPE: system sans. LAYOUT: full-screen scene. */
+html,body{margin:0;height:100%;background:#cfe7f5;font:16px/1.4 system-ui,"Segoe UI",Roboto,Arial,sans-serif;overflow:hidden}
+#loading{position:fixed;inset:0;display:grid;place-items:center;color:#14324a;font-size:20px;z-index:5;background:#cfe7f5}
+#hint{position:fixed;left:12px;top:12px;z-index:4;background:rgba(20,50,74,.88);color:#fff;padding:10px 14px;border-radius:10px;max-width:min(360px,80vw);font-size:14px}
+#hint b{color:#ffd166}
+#hint button{margin-top:8px;font:inherit;background:#ffd166;border:0;border-radius:8px;padding:6px 12px;cursor:pointer}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="loading">Loading Volume Lab…</div>
+<div id="hint"><b>Volume Lab</b> · Grade 6 Measurement<br>
+On a Meta Quest: tap the <b>VR goggles</b> button (bottom right), then point and pull the trigger.<br>
+On a laptop or iPad: drag to look around, click or tap the buttons.
+<br><button id="hideHint" type="button">Got it</button></div>
+
+<script src="https://cdn.jsdelivr.net/npm/aframe@1.7.1/dist/aframe-v1.7.1.min.js"></script>
+<script>
+{
+const FONT = 'system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const PPM = 512; // canvas pixels per metre
+
+/* ---------- canvas text drawing ---------- */
+function rr(c, x, y, w, h, r){ c.beginPath(); c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r); c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath(); }
+function layout(c, text, size, maxW){
+  const out = [];
+  for (const para of String(text).split('\n')){
+    const bold = para.startsWith('#'); const p = bold ? para.slice(1) : para;
+    c.font = (bold ? '700 ' : '400 ') + size + 'px ' + FONT;
+    if (!p.trim()){ out.push({t:'', bold, gap:true}); continue; }
+    let line = '';
+    for (const w of p.split(' ')){
+      const test = line ? line + ' ' + w : w;
+      if (c.measureText(test).width > maxW && line){ out.push({t:line, bold}); line = w; } else line = test;
+    }
+    out.push({t:line, bold});
+  }
+  return out;
+}
+function drawPanel(cv, d){
+  const W = Math.max(8, Math.round(d.w*PPM)), H = Math.max(8, Math.round(d.h*PPM));
+  cv.width = W; cv.height = H;
+  const c = cv.getContext('2d'); c.clearRect(0,0,W,H);
+  if (d.bg !== 'none'){
+    c.globalAlpha = d.opacity; rr(c, 2, 2, W-4, H-4, Math.min(d.radius*PPM, H/2-2)); c.fillStyle = d.bg; c.fill();
+    if (d.border){ c.lineWidth = 6; c.strokeStyle = d.border; c.stroke(); }
+    c.globalAlpha = 1;
+  }
+  const pad = d.pad, maxW = W - pad*2;
+  let size = d.size, lines, total, titleH;
+  for (;;){
+    lines = layout(c, d.text, size, maxW);
+    titleH = d.title ? size*1.3*1.25 + size*0.35 : 0;
+    total = titleH + lines.reduce((a,l)=>a + (l.gap ? size*0.55 : size*1.3), 0);
+    if (total <= H - pad*2 || size <= 14) break;
+    size -= 2;
+  }
+  let y = d.valign === 'middle' ? (H - total)/2 : pad;
+  c.textBaseline = 'top'; c.textAlign = d.align;
+  const x = d.align === 'center' ? W/2 : pad;
+  if (d.title){ c.font = '800 ' + Math.round(size*1.3) + 'px ' + FONT; c.fillStyle = d.accent; c.fillText(d.title, x, y); y += titleH; }
+  for (const l of lines){
+    if (l.gap){ y += size*0.55; continue; }
+    c.font = (l.bold ? '700 ' : '400 ') + size + 'px ' + FONT;
+    c.fillStyle = l.bold ? d.accent : d.color;
+    c.fillText(l.t, x, y + size*0.12); y += size*1.3;
+  }
+}
+const PANEL_DEFAULTS = {w:1, h:0.3, text:'', title:'', bg:'#ffffff', color:'#14324a', accent:'#1f6fd1', size:40, align:'left', valign:'top', radius:0.04, pad:28, opacity:1, border:''};
+function makeTextMesh(opts){
+  const d = Object.assign({}, PANEL_DEFAULTS, opts);
+  const cv = document.createElement('canvas'); drawPanel(cv, d);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(d.w, d.h), new THREE.MeshBasicMaterial({map:tex, transparent:true, depthWrite:false}));
+  return m;
+}
+
+AFRAME.registerComponent('panel', {
+  schema: {
+    w:{default:1}, h:{default:0.3}, text:{default:''}, title:{default:''}, bg:{default:'#ffffff'},
+    color:{default:'#14324a'}, accent:{default:'#1f6fd1'}, size:{default:40}, align:{default:'left'},
+    valign:{default:'top'}, radius:{default:0.04}, pad:{default:28}, opacity:{default:1}, border:{default:''}
+  },
+  init(){
+    this.cv = document.createElement('canvas');
+    this.tex = new THREE.CanvasTexture(this.cv); this.tex.colorSpace = THREE.SRGBColorSpace; this.tex.anisotropy = 4;
+    this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(1,1), new THREE.MeshBasicMaterial({map:this.tex, transparent:true}));
+    this.el.setObject3D('mesh', this.mesh);
+  },
+  update(){ drawPanel(this.cv, this.data); this.tex.needsUpdate = true; this.mesh.scale.set(this.data.w, this.data.h, 1); }
+});
+
+/* ---------- billboards + pop-in animation ---------- */
+const BILL = [], POPS = [];
+const camPos = new THREE.Vector3();
+AFRAME.registerComponent('lab-tick', {
+  tick(t){
+    const cam = this.el.camera; if (!cam) return;
+    cam.getWorldPosition(camPos);
+    for (const m of BILL) if (m.parent) m.lookAt(camPos);
+    const now = performance.now();
+    for (let i = POPS.length-1; i >= 0; i--){
+      const m = POPS[i], k = Math.min(1, (now - m.userData.t0)/260);
+      const e = k < 0 ? 0 : 1 - Math.pow(1-k, 3);
+      m.scale.setScalar(Math.max(0.001, e));
+      if (k >= 1) POPS.splice(i,1);
+    }
+  }
+});
+
+/* ---------- sound ---------- */
+let actx = null;
+function beep(freq, dur, type){
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type || 'sine'; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.12, actx.currentTime); g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+    o.connect(g).connect(actx.destination); o.start(); o.stop(actx.currentTime + dur);
+  } catch(e){}
+}
+const ding = () => { beep(660,.12); setTimeout(()=>beep(990,.2),110); };
+const buzz = () => beep(180,.25,'square');
+const tick = () => beep(880,.05);
+
+/* ---------- prism models ---------- */
+const LAYER_COLORS = ['#ff7f50','#ffc145','#4cc9a6','#5b8def','#b57aff','#ff6fa8'];
+const cubeMats = LAYER_COLORS.map(c => new THREE.MeshStandardMaterial({color:c, roughness:.55}));
+const edgeMat = new THREE.LineBasicMaterial({color:'#1b2b3a', transparent:true, opacity:.55});
+const outlineMat = new THREE.LineBasicMaterial({color:'#14324a'});
+const ghostMat = new THREE.MeshBasicMaterial({color:'#5aa9e6', transparent:true, opacity:.10, depthWrite:false});
+const geoCache = {};
+function cubeGeo(s){ if (!geoCache[s]){ const g = new THREE.BoxGeometry(s*.95, s*.95, s*.95); geoCache[s] = {g, e:new THREE.EdgesGeometry(g)}; } return geoCache[s]; }
+
+let modelsRoot = null;
+function clearModels(){ while (modelsRoot.children.length) modelsRoot.remove(modelsRoot.children[0]); BILL.length = 0; POPS.length = 0; }
+function addModel(x){ const g = new THREE.Group(); g.position.set(x||0, 0, 0); g.rotation.y = THREE.MathUtils.degToRad(-20); g.userData.prevN = 0; modelsRoot.add(g); return g; }
+function label(g, text, x, y, z, opts){
+  const m = makeTextMesh(Object.assign({text, w:.2, h:.075, size:44, align:'center', valign:'middle', bg:'#14324a', color:'#ffffff', pad:6, radius:.03}, opts||{}));
+  m.position.set(x,y,z); g.add(m); BILL.push(m); return m;
+}
+// L along x, W along z, H along y. n = how many cubes are filled.
+function renderPrism(g, o){
+  const s = o.s || 0.1, L = o.L, W = o.W, H = o.H, n = o.n == null ? L*W*H : o.n;
+  const prev = o.animate === false ? n : (g.userData.prevN || 0);
+  while (g.children.length) g.remove(g.children[0]);
+  for (let i = BILL.length-1; i >= 0; i--) if (!BILL[i].parent) BILL.splice(i,1);
+  const {g:geo, e:egeo} = cubeGeo(s), now = performance.now();
+  for (let i = 0; i < n; i++){
+    const layer = Math.floor(i/(L*W)), r = Math.floor((i % (L*W))/L), col = i % L;
+    const m = new THREE.Mesh(geo, cubeMats[layer % cubeMats.length]);
+    m.add(new THREE.LineSegments(egeo, edgeMat));
+    m.position.set((col-(L-1)/2)*s, (layer+.5)*s, (r-(W-1)/2)*s);
+    if (i >= prev){ m.userData.t0 = now + Math.min(i-prev, 40)*18; m.scale.setScalar(.001); POPS.push(m); }
+    g.add(m);
+  }
+  g.userData.prevN = n;
+  if (o.outline !== false){
+    const bg = new THREE.BoxGeometry(L*s, H*s, W*s);
+    const ol = new THREE.LineSegments(new THREE.EdgesGeometry(bg), outlineMat); ol.position.y = H*s/2; g.add(ol);
+    const gh = new THREE.Mesh(bg, ghostMat); gh.position.y = H*s/2; g.add(gh);
+  }
+  if (o.labels){
+    const [lt, wt, ht] = o.labels;
+    label(g, lt, 0, .04, W*s/2 + .1);
+    label(g, wt, L*s/2 + .12, .04, 0);
+    label(g, ht, -L*s/2 - .13, H*s/2, W*s/2 + .03);
+  }
+  if (o.tag) label(g, o.tag, 0, H*s + .1, 0, {w:.14, h:.1, size:64, bg:'#ffd166', color:'#14324a'});
+}
+function renderSolid(g, w, h, d, color, labels, face){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), new THREE.MeshStandardMaterial({color, roughness:.6}));
+  m.position.y = h/2; m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), outlineMat)); g.add(m);
+  if (face){ const f = makeTextMesh({text:face, w:w*.85, h:.12, size:70, align:'center', valign:'middle', bg:'none', color:'#ffffff'}); f.position.set(0, h*.7, d/2+.002); g.add(f); }
+  label(g, labels[0], 0, .04, d/2 + .1);
+  label(g, labels[1], w/2 + .12, .04, 0);
+  label(g, labels[2], -w/2 - .13, h/2, d/2 + .03);
+}
+
+/* ---------- UI helpers ---------- */
+let mainEl, ctrlEl, backBtn, nextBtn, progEl;
+let lastClick = 0;
+function makeButton(parent, o){
+  const el = document.createElement('a-entity');
+  const base = {w:o.w||.32, h:o.h||.11, text:o.label, bg:o.bg||'#1f6fd1', color:o.color||'#ffffff', size:o.size||40, align:'center', valign:'middle', pad:8, radius:.035};
+  el.setAttribute('panel', base);
+  el.setAttribute('position', o.pos);
+  el.classList.add('clickable');
+  el.addEventListener('mouseenter', () => el.object3D.scale.set(1.07,1.07,1));
+  el.addEventListener('mouseleave', () => el.object3D.scale.set(1,1,1));
+  el.addEventListener('click', () => { const t = performance.now(); if (t - lastClick < 220) return; lastClick = t; o.onClick && o.onClick(el); });
+  parent.appendChild(el); return el;
+}
+function makePanel(parent, opts, pos){
+  const el = document.createElement('a-entity'); el.setAttribute('panel', opts); el.setAttribute('position', pos); parent.appendChild(el); return el;
+}
+function clearControls(){
+  while (ctrlEl.firstChild) ctrlEl.removeChild(ctrlEl.firstChild);
+  makePanel(ctrlEl, {w:.86, h:.9, bg:'#eaf4fb', border:'#9cc5e4', radius:.05}, '0 0 -0.005');
+}
+function info(text, h){ return makePanel(ctrlEl, {w:.78, h:h||.34, text, size:34, bg:'#ffffff', radius:.03, pad:20, accent:'#1f6fd1'}, `0 ${0.43 - (h||.34)/2 - .02} 0.002`); }
+
+/* ---------- lesson state ---------- */
+const S = {step:0, score:0, answered:{}, fillN:0, dims:[2,2,2], found:[], layerView:false};
+const keyOf = d => [...d].sort((a,b)=>a-b).join('×');
+
+function quizStep(n, q){
+  return {
+    title:`Check ${n} of 4`, body:q.text, gate:() => S.answered[n] !== undefined,
+    setup(){
+      q.show();
+      const fb = info('Choose the best answer.', .36);
+      const btns = q.opts.map((o,k) => makeButton(ctrlEl, {label:o, w:.6, h:.11, pos:`0 ${-0.04 - k*.145} 0.004`, bg:'#1f6fd1', onClick:() => pick(k)}));
+      const paint = () => {
+        const a = S.answered[n]; if (a === undefined) return;
+        btns.forEach((b,k) => b.setAttribute('panel', {bg: k === q.correct ? '#2a9d5c' : (k === a ? '#d64545' : '#9aa9b8')}));
+        fb.setAttribute('panel', {text: (a === q.correct ? '#Correct!\n' : '#Not quite.\n') + q.explain, accent: a === q.correct ? '#2a9d5c' : '#d64545'});
+      };
+      function pick(k){
+        if (S.answered[n] !== undefined) return;
+        S.answered[n] = k; if (k === q.correct){ S.score++; ding(); } else buzz();
+        paint(); updateNav();
+      }
+      paint();
+    }
+  };
+}
+
+const steps = [
+  { title:'Volume Lab', body:'Welcome, mathematician!\nToday you will explore VOLUME: the amount of space a 3-D object takes up.\n\n#How to play\nPoint your controller at a button and pull the trigger to click. Look down at the lab table in front of you.\n\nClick Next to begin.',
+    setup(){ renderPrism(addModel(), {L:3, W:2, H:3, n:14}); info('#Tip\nIf the room feels too high, too low, or turned around, hold the Meta button on your right controller to re-center.', .4); } },
+
+  { title:'Meet the unit cube', body:'This is a unit cube. Every edge is 1 unit long.\n\nWe measure volume by counting how many unit cubes fit inside an object.\n\n#1 unit cube = 1 cubic unit (1 unit³)\nIf each edge were 1 cm long, its volume would be 1 cm³ (one cubic centimetre).',
+    setup(){ renderPrism(addModel(), {L:1, W:1, H:1, s:.22, labels:['1 unit','1 unit','1 unit']}); info('Lean in and look at it from different sides. Every edge is the same length.', .3); } },
+
+  { title:'Fill the box', body:'How many unit cubes will fit inside this box?\nMake a guess first, then fill it up!\n\nTry all three buttons. What do you notice about each layer?\n\n(Fill the box to unlock Next.)',
+    gate:() => S.fillN === 24,
+    setup(){
+      const g = addModel(), L = 4, W = 3, H = 2, T = L*W*H;
+      const draw = () => renderPrism(g, {L, W, H, n:S.fillN, labels:['length 4','width 3','height 2']});
+      const fb = info('', .34);
+      const show = () => fb.setAttribute('panel', S.fillN === T
+        ? {text:'#Full! The box holds 24 cubes.\nEach layer has 12 cubes, and there are 2 layers.', accent:'#2a9d5c'}
+        : {text:`#Cubes in the box: ${S.fillN}\nKeep going until the box is full.`, accent:'#1f6fd1'});
+      const add = f => { const was = S.fillN; S.fillN = f(S.fillN); if (S.fillN !== was){ draw(); show(); S.fillN === T ? ding() : tick(); updateNav(); } };
+      makeButton(ctrlEl, {label:'+1 cube', pos:'-0.2 -0.04 0.004', onClick:() => add(n => Math.min(T, n+1))});
+      makeButton(ctrlEl, {label:'+1 row', pos:'0.2 -0.04 0.004', onClick:() => add(n => Math.min(T, (Math.floor(n/L)+1)*L))});
+      makeButton(ctrlEl, {label:'+1 layer', pos:'-0.2 -0.18 0.004', onClick:() => add(n => Math.min(T, (Math.floor(n/(L*W))+1)*L*W))});
+      makeButton(ctrlEl, {label:'Empty', pos:'0.2 -0.18 0.004', bg:'#7a8a99', onClick:() => { S.fillN = 0; g.userData.prevN = 0; draw(); show(); updateNav(); }});
+      draw(); show();
+    } },
+
+  { title:'Find the pattern', body:'You don\'t have to count every cube!\n\n#Volume = length × width × height\nV = 4 × 3 × 2 = 24 unit³\n\n#Or: Volume = area of the base × height\nThe base (one layer) is 4 × 3 = 12 cubes.\nIt is 2 layers tall, so 12 × 2 = 24 unit³.',
+    setup(){
+      const g = addModel(); S.layerView = false;
+      const draw = () => renderPrism(g, {L:4, W:3, H:2, n:S.layerView ? 12 : 24, labels:['length 4','width 3','height 2'], animate:false});
+      info('The bottom layer is the BASE.\nArea of the base = 4 × 3 = 12 square units.\nStack 2 of those layers to get 24.', .36);
+      const b = makeButton(ctrlEl, {label:'Show only the base', w:.62, pos:'0 -0.1 0.004', onClick:() => { S.layerView = !S.layerView; b.setAttribute('panel', {text: S.layerView ? 'Show all layers' : 'Show only the base'}); draw(); tick(); }});
+      draw();
+    } },
+
+  { title:'Build it!', body:'Use the buttons to change the length, width, and height of the prism.\n\n#Challenge\nFind all 3 different prisms that have a volume of exactly 24 unit³.\n\nEach side can be 1 to 6. Turning the same prism around doesn\'t count as a new one!',
+    gate:() => S.found.length === 3,
+    setup(){
+      const g = addModel(), names = ['Length','Width','Height'];
+      const fb = info('', .3);
+      const vals = [];
+      const draw = () => {
+        const [L,W,H] = S.dims, V = L*W*H;
+        renderPrism(g, {L, W, H, labels:[`length ${L}`, `width ${W}`, `height ${H}`]});
+        g.userData.prevN = 0;
+        names.forEach((nm,i) => vals[i].setAttribute('panel', {text:`${nm}: ${S.dims[i]}`}));
+        let msg = `#${L} × ${W} × ${H} = ${V} unit³\n`;
+        if (V === 24 && !S.found.includes(keyOf(S.dims))){ S.found.push(keyOf(S.dims)); ding(); updateNav(); msg += 'New one found! '; }
+        else if (V === 24) msg += 'You already found this one. ';
+        msg += `Found ${S.found.length} of 3: ` + (S.found.length ? S.found.join(',  ') : 'none yet');
+        if (S.found.length === 3) msg = '#All 3 found!\n1 × 4 × 6,  2 × 2 × 6,  2 × 3 × 4. Same volume, different shapes!';
+        fb.setAttribute('panel', {text:msg, accent: V === 24 ? '#2a9d5c' : '#1f6fd1'});
+      };
+      names.forEach((nm,i) => {
+        const y = -0.02 - i*.135;
+        makeButton(ctrlEl, {label:'−', w:.13, size:60, pos:`-0.3 ${y} 0.004`, onClick:() => { if (S.dims[i] > 1){ S.dims[i]--; tick(); draw(); } }});
+        vals[i] = makePanel(ctrlEl, {w:.4, h:.11, text:'', size:38, align:'center', valign:'middle', bg:'#ffffff', pad:6, radius:.03}, `0 ${y} 0.004`);
+        makeButton(ctrlEl, {label:'+', w:.13, size:60, pos:`0.3 ${y} 0.004`, onClick:() => { if (S.dims[i] < 6){ S.dims[i]++; tick(); draw(); } }});
+      });
+      draw();
+    } },
+
+  quizStep(1, { text:'What is the volume of this rectangular prism?\n\nLength 5, width 2, height 3.',
+    show(){ renderPrism(addModel(), {L:5, W:2, H:3, labels:['length 5','width 2','height 3']}); },
+    opts:['10 unit³','30 unit³','60 unit³'], correct:1,
+    explain:'5 × 2 × 3 = 30 unit³. (10 is only the base, 5 × 2. Multiply by the height too!)' }),
+
+  quizStep(2, { text:'The bottom layer of this box has 9 cubes.\nThe box is 4 layers tall.\n\nHow many cubes will fill the whole box?',
+    show(){ renderPrism(addModel(), {L:3, W:3, H:4, n:9, labels:['length 3','width 3','height 4']}); },
+    opts:['13 cubes','36 cubes','12 cubes'], correct:1,
+    explain:'Area of the base × height: 9 × 4 = 36 cubes.' }),
+
+  quizStep(3, { text:'Prism A is 6 × 1 × 2.\nPrism B is 2 × 2 × 3.\n\nWhich prism has the greater volume?',
+    show(){ renderPrism(addModel(-0.15), {L:6, W:1, H:2, tag:'A'}); renderPrism(addModel(0.5), {L:2, W:2, H:3, tag:'B'}); },
+    opts:['Prism A','Prism B','They are equal'], correct:2,
+    explain:'A: 6 × 1 × 2 = 12.  B: 2 × 2 × 3 = 12.  Different shapes can have the same volume!' }),
+
+  quizStep(4, { text:'A cereal box is 20 cm long, 5 cm wide, and 30 cm tall.\n\nWhat is its volume?',
+    show(){ renderSolid(addModel(), .4, .6, .1, '#e2583e', ['20 cm','5 cm','30 cm'], 'CRUNCH-O\'S'); },
+    opts:['55 cm³','300 cm³','3000 cm³'], correct:2,
+    explain:'20 × 5 × 30 = 3000 cm³. (55 is what you get if you add the numbers instead of multiplying.)' }),
+
+  { title:'Lab complete!', body:() => `You scored ${S.score} out of 4 on the checks.\n\n#Exit ticket\nTake off your headset. On paper, explain to a friend how to find the volume of a box WITHOUT counting every cube. Use an example with numbers.`,
+    setup(){
+      renderPrism(addModel(), {L:4, W:3, H:3, labels:['length 4','width 3','height 3']});
+      info(`#Score: ${S.score} / 4\nBonus: what is the volume of the prism on the table?`, .3);
+      makeButton(ctrlEl, {label:'Start over', w:.5, pos:'0 -0.12 0.004', bg:'#7a8a99', onClick:() => {
+        Object.assign(S, {score:0, answered:{}, fillN:0, dims:[2,2,2], found:[]}); go(0);
+      }});
+    } }
+];
+
+function updateNav(){
+  const st = steps[S.step], locked = st.gate && !st.gate(), last = S.step === steps.length-1;
+  backBtn.object3D.visible = S.step > 0;
+  backBtn.classList.toggle('clickable', S.step > 0);
+  nextBtn.object3D.visible = !last;
+  nextBtn.classList.toggle('clickable', !last);
+  nextBtn.setAttribute('panel', {bg: locked ? '#9aa9b8' : '#2a9d5c', text: locked ? 'Next (locked)' : 'Next'});
+  progEl.setAttribute('panel', {text:`Step ${S.step+1} of ${steps.length}`});
+}
+function go(i){
+  S.step = Math.max(0, Math.min(steps.length-1, i));
+  const st = steps[S.step];
+  clearModels(); clearControls();
+  mainEl.setAttribute('panel', {title:st.title, text: typeof st.body === 'function' ? st.body() : st.body});
+  st.setup && st.setup();
+  updateNav();
+}
+
+/* ---------- scene ---------- */
+function gridTexture(){
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256; const c = cv.getContext('2d');
+  c.fillStyle = '#e7eef3'; c.fillRect(0,0,256,256); c.strokeStyle = '#c3d3df'; c.lineWidth = 4; c.strokeRect(0,0,256,256);
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(30,30); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function buildScene(){
+  const scene = document.querySelector('a-scene');
+  const floor = document.getElementById('floor');
+  floor.getObject3D('mesh').material = new THREE.MeshStandardMaterial({map:gridTexture(), roughness:1});
+
+  // floating decorative cubes around the room
+  const deco = new THREE.Group();
+  for (let i = 0; i < 18; i++){
+    const a = i/18*Math.PI*2, r = 5 + (i%3)*1.5, sz = .3 + (i%4)*.15;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(sz,sz,sz), cubeMats[i % cubeMats.length]);
+    m.position.set(Math.cos(a)*r, 1 + (i%5)*.8, Math.sin(a)*r); m.rotation.set(i, i*.7, 0); deco.add(m);
+  }
+  scene.object3D.add(deco);
+
+  modelsRoot = document.getElementById('models').object3D;
+  mainEl = document.getElementById('main');
+  ctrlEl = document.getElementById('controls');
+  const nav = document.getElementById('nav');
+  backBtn = makeButton(nav, {label:'Back', w:.38, h:.13, pos:'-0.78 0 0', bg:'#7a8a99', onClick:() => go(S.step-1)});
+  nextBtn = makeButton(nav, {label:'Next', w:.5, h:.13, pos:'0.72 0 0', bg:'#2a9d5c', onClick:() => {
+    const st = steps[S.step];
+    if (st.gate && !st.gate()){ buzz(); return; }
+    go(S.step+1);
+  }});
+  progEl = makePanel(nav, {w:.6, h:.09, text:'', size:36, align:'center', valign:'middle', bg:'none', color:'#14324a'}, '0 0 0');
+  go(0);
+  document.getElementById('loading').remove();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const scene = document.querySelector('a-scene');
+  if (scene.hasLoaded) buildScene(); else scene.addEventListener('loaded', buildScene);
+  scene.addEventListener('enter-vr', () => { document.getElementById('hint').style.display = 'none'; });
+  document.getElementById('hideHint').addEventListener('click', () => { document.getElementById('hint').style.display = 'none'; });
+});
+}
+</script>
+
+<a-scene lab-tick renderer="antialias: true" background="color: #cfe7f5"
+  cursor="rayOrigin: mouse" raycaster="objects: .clickable" vr-mode-ui="enabled: true" loading-screen="enabled: false"
+  webxr="referenceSpaceType: local-floor">
+  <a-entity id="rig">
+    <a-entity camera look-controls="magicWindowTrackingEnabled: false" wasd-controls="enabled: false" position="0 1.6 0.6"></a-entity>
+    <a-entity laser-controls="hand: right; model: false" raycaster="objects: .clickable; far: 8; lineColor: #ffd166; lineOpacity: 0.9"></a-entity>
+    <a-entity laser-controls="hand: left; model: false" raycaster="objects: .clickable; far: 8; lineColor: #ffd166; lineOpacity: 0.9"></a-entity>
+  </a-entity>
+
+  <a-entity light="type: ambient; intensity: 0.75; color: #ffffff"></a-entity>
+  <a-entity light="type: directional; intensity: 1.6; color: #fff6e8" position="2 4 3"></a-entity>
+  <a-entity light="type: hemisphere; groundColor: #b9c9d6; color: #ffffff; intensity: 0.5"></a-entity>
+
+  <a-plane id="floor" rotation="-90 0 0" width="60" height="60"></a-plane>
+
+  <!-- lab table -->
+  <a-box position="-0.15 0.725 -1.15" width="1.5" height="0.05" depth="0.8" color="#f4f1ea"></a-box>
+  <a-box position="-0.15 0.72 -1.15" width="1.52" height="0.03" depth="0.82" color="#3d6e94"></a-box>
+  <a-cylinder position="-0.82 0.36 -0.82" radius="0.025" height="0.72" color="#3d6e94"></a-cylinder>
+  <a-cylinder position="0.52 0.36 -0.82" radius="0.025" height="0.72" color="#3d6e94"></a-cylinder>
+  <a-cylinder position="-0.82 0.36 -1.48" radius="0.025" height="0.72" color="#3d6e94"></a-cylinder>
+  <a-cylinder position="0.52 0.36 -1.48" radius="0.025" height="0.72" color="#3d6e94"></a-cylinder>
+  <a-entity id="models" position="-0.35 0.75 -1.15"></a-entity>
+
+  <!-- big lesson board -->
+  <a-box position="0 2.1 -2.36" width="2.42" height="1.17" depth="0.04" color="#3d6e94"></a-box>
+  <a-entity id="main" position="0 2.1 -2.33" panel="w: 2.3; h: 1.05; size: 42; pad: 44; radius: 0.03"></a-entity>
+  <a-entity id="nav" position="0 1.43 -2.3"></a-entity>
+
+  <!-- control station, angled toward the student -->
+  <a-entity id="controls" position="0.88 1.05 -0.95" rotation="-25 -38 0"></a-entity>
+</a-scene>
+</body>
+</html>
