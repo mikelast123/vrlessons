@@ -1,0 +1,545 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quadratic Quest VR</title>
+<style>
+/* VOICE: upbeat sports-field math lab. IDEA: stand inside a giant graph on a playing field.
+   PICTURE: the 3D scene. COLOUR: sky, grass green, ball orange, curve blue. TYPE: system sans. LAYOUT: full-screen scene. */
+html,body{margin:0;height:100%;background:#bfe0f5;font:16px/1.4 system-ui,"Segoe UI",Roboto,Arial,sans-serif;overflow:hidden}
+#loading{position:fixed;inset:0;display:grid;place-items:center;color:#14324a;font-size:20px;z-index:5;background:#bfe0f5}
+#hint{position:fixed;left:12px;top:12px;z-index:4;background:rgba(20,50,74,.88);color:#fff;padding:10px 14px;border-radius:10px;max-width:min(360px,80vw);font-size:14px}
+#hint b{color:#ffd166}
+#hint button{margin-top:8px;font:inherit;background:#ffd166;border:0;border-radius:8px;padding:6px 12px;cursor:pointer}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="loading">Loading Quadratic Quest…</div>
+<div id="hint"><b>Quadratic Quest</b> · Quadratic functions<br>
+On a Meta Quest: tap the <b>VR goggles</b> button (bottom right), then point and pull the trigger.<br>
+On a laptop or phone: drag to look around (the lesson board is to your left), click or tap the buttons. To throw the ball, press on it and drag upward.
+<br><button id="hideHint" type="button">Got it</button></div>
+
+<script src="https://cdn.jsdelivr.net/npm/aframe@1.7.1/dist/aframe-v1.7.1.min.js"></script>
+<script>
+{
+const FONT = 'system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const PPM = 512;
+
+/* ---------- canvas text ---------- */
+function rr(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath();}
+function layout(c,text,size,maxW){
+  const out=[];
+  for(const para of String(text).split('\n')){
+    const bold=para.startsWith('#'), p=bold?para.slice(1):para;
+    c.font=(bold?'700 ':'400 ')+size+'px '+FONT;
+    if(!p.trim()){out.push({t:'',gap:true});continue;}
+    let line='';
+    for(const w of p.split(' ')){const t=line?line+' '+w:w; if(c.measureText(t).width>maxW&&line){out.push({t:line,bold});line=w;}else line=t;}
+    out.push({t:line,bold});
+  }
+  return out;
+}
+function drawPanel(cv,d){
+  const W=Math.max(8,Math.round(d.w*PPM)),H=Math.max(8,Math.round(d.h*PPM));
+  cv.width=W;cv.height=H;const c=cv.getContext('2d');c.clearRect(0,0,W,H);
+  if(d.bg!=='none'){c.globalAlpha=d.opacity;rr(c,2,2,W-4,H-4,Math.min(d.radius*PPM,H/2-2));c.fillStyle=d.bg;c.fill();if(d.border){c.lineWidth=6;c.strokeStyle=d.border;c.stroke();}c.globalAlpha=1;}
+  const pad=d.pad,maxW=W-pad*2;let size=d.size,lines,total,titleH;
+  for(;;){lines=layout(c,d.text,size,maxW);titleH=d.title?size*1.3*1.25+size*.35:0;total=titleH+lines.reduce((a,l)=>a+(l.gap?size*.55:size*1.3),0);if(total<=H-pad*2||size<=14)break;size-=2;}
+  let y=d.valign==='middle'?(H-total)/2:pad;c.textBaseline='top';c.textAlign=d.align;const x=d.align==='center'?W/2:pad;
+  if(d.title){c.font='800 '+Math.round(size*1.3)+'px '+FONT;c.fillStyle=d.accent;c.fillText(d.title,x,y);y+=titleH;}
+  for(const l of lines){if(l.gap){y+=size*.55;continue;}c.font=(l.bold?'700 ':'400 ')+size+'px '+FONT;c.fillStyle=l.bold?d.accent:d.color;c.fillText(l.t,x,y+size*.12);y+=size*1.3;}
+}
+const PD={w:1,h:.3,text:'',title:'',bg:'#ffffff',color:'#14324a',accent:'#1f6fd1',size:40,align:'left',valign:'top',radius:.04,pad:28,opacity:1,border:''};
+function makeTextMesh(o){
+  const d=Object.assign({},PD,o),cv=document.createElement('canvas');drawPanel(cv,d);
+  const tex=new THREE.CanvasTexture(cv);tex.colorSpace=THREE.SRGBColorSpace;tex.anisotropy=4;
+  return new THREE.Mesh(new THREE.PlaneGeometry(d.w,d.h),new THREE.MeshBasicMaterial({map:tex,transparent:true,depthWrite:false}));
+}
+AFRAME.registerComponent('panel',{
+  schema:{w:{default:1},h:{default:.3},text:{default:''},title:{default:''},bg:{default:'#ffffff'},color:{default:'#14324a'},accent:{default:'#1f6fd1'},size:{default:40},align:{default:'left'},valign:{default:'top'},radius:{default:.04},pad:{default:28},opacity:{default:1},border:{default:''}},
+  init(){this.cv=document.createElement('canvas');this.tex=new THREE.CanvasTexture(this.cv);this.tex.colorSpace=THREE.SRGBColorSpace;this.tex.anisotropy=4;
+    this.mesh=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({map:this.tex,transparent:true}));this.el.setObject3D('mesh',this.mesh);},
+  update(){drawPanel(this.cv,this.data);this.tex.needsUpdate=true;this.mesh.scale.set(this.data.w,this.data.h,1);}
+});
+
+/* ---------- sound ---------- */
+let actx=null;
+function beep(f,d,t){try{actx=actx||new(window.AudioContext||window.webkitAudioContext)();const o=actx.createOscillator(),g=actx.createGain();o.type=t||'sine';o.frequency.value=f;g.gain.setValueAtTime(.12,actx.currentTime);g.gain.exponentialRampToValueAtTime(.0001,actx.currentTime+d);o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+d);}catch(e){}}
+const ding=()=>{beep(660,.12);setTimeout(()=>beep(990,.2),110);};
+const buzz=()=>beep(180,.25,'square');
+const tick=()=>beep(880,.05);
+const whoosh=()=>beep(420,.18,'triangle');
+
+/* ---------- maths ---------- */
+const f=(x)=>Q.a*x*x+Q.b*x+Q.c;
+const r2=n=>Math.round(n*100)/100;
+function fmt(n){n=r2(n);if(Object.is(n,-0))n=0;return (n<0?'−':'')+String(Math.abs(n));}
+function eqText(a,b,c){
+  const parts=[[a,'x²'],[b,'x'],[c,'']].filter(p=>r2(p[0])!==0);
+  if(!parts.length)return 'y = 0';
+  return 'y = '+parts.map(([v,s],i)=>{
+    const abs=Math.abs(r2(v)),coef=(abs===1&&s)?'':String(abs);
+    const sign=i===0?(v<0?'−':''):(v<0?' − ':' + ');
+    return sign+coef+s;}).join('');
+}
+function roots(){
+  const {a,b,c}=Q;
+  if(a===0) return b!==0?[-c/b]:[];
+  const d=b*b-4*a*c; if(d<0)return [];
+  if(d===0)return [-b/(2*a)];
+  const s=Math.sqrt(d);return [(-b-s)/(2*a),(-b+s)/(2*a)].sort((p,q)=>p-q);
+}
+function landing(){ // where the thrown ball (starting at x=0) hits y=0
+  const r=roots().filter(x=>x>0.001);return r.length?Math.min(...r):null;
+}
+
+/* ---------- graph geometry: graph units -> world ---------- */
+const XMIN=-2,XMAX=10,YMIN=-2,YMAX=8,K=.2,X0=-.8,Y0=.5,ZG=-2.4;
+const wx=x=>X0+x*K, wy=y=>Y0+y*K;
+const inside=(x,y)=>x>=XMIN&&x<=XMAX&&y>=YMIN&&y<=YMAX;
+
+function ribbon(pts,width,mat,z){ // pts: [[x,y],...] in world; flat strip facing +z
+  const pos=[];
+  for(let i=0;i<pts.length-1;i++){
+    const [x1,y1]=pts[i],[x2,y2]=pts[i+1];let dx=x2-x1,dy=y2-y1;const L=Math.hypot(dx,dy)||1;
+    const nx=-dy/L*width/2,ny=dx/L*width/2;
+    pos.push(x1+nx,y1+ny,0, x1-nx,y1-ny,0, x2+nx,y2+ny,0, x2+nx,y2+ny,0, x1-nx,y1-ny,0, x2-nx,y2-ny,0);
+  }
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  const m=new THREE.Mesh(g,mat);m.position.z=z||0;return m;
+}
+function gridTexture(){
+  const ppu=80,W=(XMAX-XMIN)*ppu,H=(YMAX-YMIN)*ppu,cv=document.createElement('canvas');cv.width=W;cv.height=H;const c=cv.getContext('2d');
+  c.fillStyle='rgba(255,255,255,0.92)';c.fillRect(0,0,W,H);
+  const px=x=>(x-XMIN)*ppu,py=y=>H-(y-YMIN)*ppu;
+  c.strokeStyle='#d7e3ec';c.lineWidth=1.5;
+  for(let x=XMIN;x<=XMAX;x+=.5){c.beginPath();c.moveTo(px(x),0);c.lineTo(px(x),H);c.stroke();}
+  for(let y=YMIN;y<=YMAX;y+=.5){c.beginPath();c.moveTo(0,py(y));c.lineTo(W,py(y));c.stroke();}
+  c.strokeStyle='#a9c0d2';c.lineWidth=3;
+  for(let x=XMIN;x<=XMAX;x++){c.beginPath();c.moveTo(px(x),0);c.lineTo(px(x),H);c.stroke();}
+  for(let y=YMIN;y<=YMAX;y++){c.beginPath();c.moveTo(0,py(y));c.lineTo(W,py(y));c.stroke();}
+  c.strokeStyle='#14324a';c.lineWidth=6;
+  c.beginPath();c.moveTo(px(0),0);c.lineTo(px(0),H);c.stroke();
+  c.fillStyle='#14324a';c.font='600 30px '+FONT;c.textAlign='center';c.textBaseline='top';
+  for(let x=XMIN;x<=XMAX;x++)if(x!==0)c.fillText(String(x).replace('-','−'),px(x),py(0)+10);
+  c.textAlign='right';c.textBaseline='middle';
+  for(let y=YMIN;y<=YMAX;y++)if(y!==0)c.fillText(String(y).replace('-','−'),px(0)-10,py(y));
+  c.font='700 34px '+FONT;c.textAlign='right';c.textBaseline='bottom';c.fillText('x (distance, m)',W-14,py(0)-8);
+  c.textAlign='left';c.textBaseline='top';c.fillText('y (height, m)',px(0)+14,10);
+  const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return t;
+}
+
+/* ---------- state ---------- */
+const Q={a:-.5,b:3,c:1};
+const S={step:0,score:0,answered:{},launched:false,traceX:2,triedPos:false,touched:{a:false,b:false,c:false},ch:0,chMsg:''};
+const V={curve:true,key:false,yint:false,trace:false,target:null,dials:[],locked:false};
+
+/* ---------- scene objects ---------- */
+let dyn,throwG,ballMesh,trail=null,anim=null,eqEl,mainEl,ctrlEl,backBtn,nextBtn,progEl;
+const BILL=[];const camPos=new THREE.Vector3();
+const curveMat=new THREE.MeshBasicMaterial({color:'#1f6fd1',side:THREE.DoubleSide});
+const trailMat=new THREE.MeshBasicMaterial({color:'#ff7a1a',side:THREE.DoubleSide});
+const axisMat=new THREE.MeshBasicMaterial({color:'#8a5cf6',side:THREE.DoubleSide});
+const traceMat=new THREE.MeshBasicMaterial({color:'#2a9d5c',side:THREE.DoubleSide});
+const sph=new THREE.SphereGeometry(.045,20,14);
+const mk=c=>new THREE.MeshStandardMaterial({color:c,roughness:.4});
+const vertexMat=mk('#ffc145'),rootMat=mk('#e63946'),yMat=mk('#2a9d5c');
+
+const dotGeo=new THREE.SphereGeometry(.022,12,8),dotMat=new THREE.MeshBasicMaterial({color:'#ff7a1a'}),airGeo=new THREE.SphereGeometry(.018,8,6);
+sph.userData.shared=dotGeo.userData.shared=airGeo.userData.shared=true;
+function disposeTree(o){o.traverse(n=>{if(n.geometry&&!n.geometry.userData.shared)n.geometry.dispose();if(n.material&&n.material.map)n.material.map.dispose();});}
+function clearGroup(g){while(g.children.length){const ch=g.children[0];disposeTree(ch);g.remove(ch);}for(let i=BILL.length-1;i>=0;i--)if(!BILL[i].parent||!BILL[i].parent.parent)BILL.splice(i,1);}
+function label(parent,text,x,y,o){
+  const m=makeTextMesh(Object.assign({text,w:.34,h:.085,size:40,align:'center',valign:'middle',bg:'#14324a',color:'#ffffff',pad:8,radius:.03},o||{}));
+  m.position.set(x,y,ZG+.06);parent.add(m);BILL.push(m);return m;
+}
+function marker(parent,x,y,mat){const m=new THREE.Mesh(sph,mat);m.position.set(wx(x),wy(y),ZG+.04);parent.add(m);return m;}
+
+function curvePieces(x0,x1){
+  const pieces=[];let cur=[];
+  for(let x=x0;x<=x1+1e-9;x+=.04){const y=f(x);if(inside(x,y))cur.push([wx(x),wy(y)]);else if(cur.length){pieces.push(cur);cur=[];}}
+  if(cur.length)pieces.push(cur);return pieces;
+}
+function drawGraph(){
+  clearGroup(dyn);
+  eqEl.setAttribute('panel',{text:V.eqText||eqText(Q.a,Q.b,Q.c)});
+  if(V.dots){const p=V.dots.pts,n=Math.max(1,Math.floor(p.length/28));for(let i=0;i<p.length;i+=n){const [x,y]=p[i];if(inside(x,y)){const m=new THREE.Mesh(dotGeo,dotMat);m.position.set(wx(x),wy(y),ZG+.035);dyn.add(m);}}}
+  if(V.curve)for(const p of curvePieces(XMIN,XMAX))if(p.length>1)dyn.add(ribbon(p,.022,curveMat,ZG+.02));
+  // ground strip along y=0
+  if(V.yint){const y=f(0);if(inside(0,y)){marker(dyn,0,y,yMat);label(dyn,`start (0, ${fmt(y)})`,wx(0)-.22,wy(y)+.1,{bg:'#2a9d5c'});}}
+  if(V.key&&Q.a!==0){
+    const xv=-Q.b/(2*Q.a),yv=f(xv);
+    if(xv>=XMIN&&xv<=XMAX){
+      const segs=[];for(let y=YMIN;y<YMAX;y+=.4)segs.push([[wx(xv),wy(y)],[wx(xv),wy(Math.min(y+.22,YMAX))]]);
+      for(const s of segs)dyn.add(ribbon(s,.012,axisMat,ZG+.015));
+      label(dyn,`axis x = ${fmt(xv)}`,wx(xv),wy(YMAX)-.06,{bg:'#8a5cf6',w:.36});
+      if(inside(xv,yv)){marker(dyn,xv,yv,vertexMat);label(dyn,`vertex (${fmt(xv)}, ${fmt(yv)})`,wx(xv)+(Q.a<0?0:0),wy(yv)+(Q.a<0?.11:-.11),{bg:'#b7791f',w:.42});}
+    }
+    roots().forEach((r,i)=>{if(r>=XMIN&&r<=XMAX){marker(dyn,r,0,rootMat);label(dyn,`root x = ${fmt(r)}`,wx(r),wy(0)-.12-(i%2)*.1,{bg:'#e63946',w:.36});}});
+  }
+  if(V.trace){
+    const x=S.traceX,y=f(x);
+    if(inside(x,y)){marker(dyn,x,y,traceMat);dyn.add(ribbon([[wx(x),wy(0)],[wx(x),wy(y)]],.01,traceMat,ZG+.015));label(dyn,`(${fmt(x)}, ${fmt(y)})`,wx(x)+.2,wy(y)+.09,{bg:'#2a9d5c',w:.3});}
+  }
+  if(V.target)V.target(dyn);
+}
+
+/* targets for challenges */
+function bucket(g,x){
+  const b=new THREE.Mesh(new THREE.CylinderGeometry(.09,.07,.12,24,1,true),new THREE.MeshStandardMaterial({color:'#e63946',side:THREE.DoubleSide}));
+  b.position.set(wx(x),wy(0)+.06,ZG+.05);g.add(b);label(g,`bucket x = ${x}`,wx(x),wy(0)+.21,{bg:'#e63946',w:.36});
+}
+function star(g,x,y){
+  const s=new THREE.Shape();for(let i=0;i<10;i++){const r=i%2?.035:.085,t=i/10*Math.PI*2+Math.PI/2;i?s.lineTo(Math.cos(t)*r,Math.sin(t)*r):s.moveTo(Math.cos(t)*r,Math.sin(t)*r);}
+  const m=new THREE.Mesh(new THREE.ShapeGeometry(s),new THREE.MeshBasicMaterial({color:'#ffc145',side:THREE.DoubleSide}));
+  m.position.set(wx(x),wy(y),ZG+.05);g.add(m);label(g,`star (${x}, ${y})`,wx(x)+.27,wy(y),{bg:'#b7791f',w:.3});
+}
+function wall(g,x,h){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(.05,h*K,.12),new THREE.MeshStandardMaterial({color:'#7a5230'}));
+  m.position.set(wx(x),wy(0)+h*K/2,ZG+.05);g.add(m);label(g,`wall: ${h} m tall`,wx(x),wy(h)+.09,{bg:'#7a5230',w:.36});
+}
+
+/* ---------- the throw ---------- */
+function launch(onDone){
+  if(anim)return;
+  clearGroup(throwG);trail=null;
+  const land=landing(),pts=[];let x=0;
+  const xEnd=land!==null?Math.min(land,XMAX):XMAX;
+  for(x=0;x<=xEnd+1e-9;x+=.04){const y=f(x);if(!inside(x,y))break;pts.push([x,y]);}
+  if(land!==null&&land<=XMAX&&pts.length)pts.push([land,0]);
+  if(pts.length<2){buzz();onDone&&onDone(null);return;}
+  const world=pts.map(([x,y])=>[wx(x),wy(y)]);
+  trail=ribbon(world,.03,trailMat,ZG+.03);trail.geometry.setDrawRange(0,0);throwG.add(trail);
+  ballMesh=new THREE.Mesh(new THREE.SphereGeometry(.06,24,16),mk('#ff7a1a'));throwG.add(ballMesh);
+  ballMesh.position.set(world[0][0],world[0][1],ZG+.06);
+  whoosh();
+  anim={pts,world,t0:performance.now(),dur:Math.max(900,pts.length*14),land:(land!==null&&land<=XMAX)?land:null,onDone};
+}
+/* ---------- the real ball: grab, throw, track ---------- */
+const G=9.8,BALL_R=.06,REST=new THREE.Vector3(.45,1.0+BALL_R,-.36);
+const THROWS=[],TCOL=['#ff7a1a','#e0218a','#14a39a'];
+const B={state:'rest',hand:null,btn:'',hist:[],vel:new THREE.Vector3(),v0:null,start:null,pts:[],t:0,landT:0,enabled:false,airT:0};
+let ballEl,camEl,traceG,liveG,airG,hands=[];
+const tmpV=new THREE.Vector3();
+function setBallEnabled(on){B.enabled=on;ballEl.object3D.visible=on;document.getElementById('stand').object3D.visible=on;ballEl.classList.toggle('clickable',on);resetBall();}
+function resetBall(){B.state='rest';B.hand=null;ballEl.object3D.position.copy(REST);}
+function grab(hand,btn){if(!B.enabled||B.state==='held'||B.state==='flying')return;B.state='held';B.hand=hand;B.btn=btn;B.hist=[];beep(520,.06);}
+function release(hand,btn){
+  if(B.state!=='held'||B.hand!==hand||B.btn!==btn)return;
+  const h=B.hist;if(h.length<2){resetBall();return;}
+  const a=h[0],z=h[h.length-1],dt=Math.max(.008,(z.t-a.t)/1000);
+  B.vel.copy(z.p).sub(a.p).multiplyScalar(1.25/dt); // small boost: VR throws feel weak without it
+  startFlight();
+}
+function startFlight(){
+  B.state='flying';B.start=ballEl.object3D.position.clone();B.v0=B.vel.clone();B.t=0;B.airT=0;
+  B.pts=[[0,B.start.y]];clearGroup(airG);clearGroup(liveG);whoosh();
+}
+function throwSummary(){const t=THROWS[THROWS.length-1];return `#Throw ${THROWS.length}: landed ${fmt(t.land)} m away\nHighest point: ${fmt(t.maxH)} m.\nNow throw one HIGHER or FARTHER and compare the curves!`;}
+function pieces(pts){const out=[];let cur=[];for(const [x,y] of pts){if(inside(x,y))cur.push([wx(x),wy(y)]);else if(cur.length){out.push(cur);cur=[];}}if(cur.length)out.push(cur);return out;}
+function drawThrowTraces(){
+  clearGroup(traceG);
+  THROWS.forEach((t,i)=>{
+    const mat=new THREE.MeshBasicMaterial({color:t.color,side:THREE.DoubleSide});
+    for(const p of pieces(t.pts))if(p.length>1)traceG.add(ribbon(p,.028,mat,ZG+.03+i*.002));
+    if(t.land<=XMAX)label(traceG,`throw ${i+1}: ${fmt(t.land)} m`,wx(t.land),wy(0)-.12-(i*.1),{bg:t.color,w:.36});
+  });
+}
+function finishFlight(){
+  const v=B.v0,vh=Math.hypot(v.x,v.z),c=B.start.y;
+  let rec=null;
+  if(vh>.8&&B.t>.25){
+    const a=-G/(2*vh*vh),b=v.y/vh;
+    const d=b*b-4*a*c,land=(-b-Math.sqrt(d))/(2*a);
+    const maxH=Math.max(c,b>0?c-b*b/(4*a):c);
+    rec={a,b,c,land,maxH,pts:B.pts.slice(),color:TCOL[THROWS.length%3]};
+    THROWS.push(rec);if(THROWS.length>3)THROWS.shift();
+    THROWS.forEach((t,i)=>t.color=TCOL[i]);
+  }
+  clearGroup(liveG);
+  const st=steps[S.step];st.onThrow&&st.onThrow(rec);
+}
+function ballTick(now,dt){
+  const p=ballEl.object3D.position;
+  if(B.state==='held'){
+    B.hand.object3D.getWorldPosition(tmpV);p.copy(tmpV);
+    B.hist.push({t:now,p:tmpV.clone()});while(B.hist.length>2&&now-B.hist[0].t>90)B.hist.shift();
+  }else if(B.state==='flying'){
+    const n=4,h=dt/n;
+    for(let i=0;i<n;i++){B.vel.y-=G*h;p.addScaledVector(B.vel,h);B.t+=h;}
+    const x=Math.hypot(p.x-B.start.x,p.z-B.start.z);B.pts.push([x,Math.max(0,p.y)]);
+    B.airT+=dt;if(B.airT>.035){B.airT=0;const m=new THREE.Mesh(airGeo,trailMat);m.position.copy(p);airG.add(m);}
+    clearGroup(liveG);for(const pc of pieces(B.pts))if(pc.length>1)liveG.add(ribbon(pc,.03,trailMat,ZG+.04));
+    if(p.y<=BALL_R||B.t>6){p.y=BALL_R;B.state='landed';B.landT=now;beep(300,.12,'triangle');finishFlight();}
+  }else if(B.state==='landed'&&now-B.landT>1400)resetBall();
+}
+function setupBallInput(scene){
+  ballEl=document.getElementById('ball');camEl=document.getElementById('cam');
+  hands=[...document.querySelectorAll('[laser-controls]')];
+  for(const h of hands){
+    const down=btn=>()=>{
+      if(!B.enabled||B.state!=='rest'&&B.state!=='landed')return;
+      h.object3D.getWorldPosition(tmpV);
+      const near=tmpV.distanceTo(ballEl.object3D.position)<.3;
+      const rc=h.components.raycaster,aimed=rc&&rc.intersectedEls&&rc.intersectedEls[0]===ballEl;
+      if(near||aimed)grab(h,btn);
+    };
+    h.addEventListener('gripdown',down('grip'));h.addEventListener('triggerdown',down('trigger'));
+    h.addEventListener('gripup',()=>release(h,'grip'));h.addEventListener('triggerup',()=>release(h,'trigger'));
+  }
+  // laptop / phone: press on the ball and drag up to throw
+  let lastPtr={x:0,y:0},drag=null;
+  window.addEventListener('pointerdown',e=>{lastPtr={x:e.clientX,y:e.clientY};},true);
+  ballEl.addEventListener('mousedown',()=>{
+    if(scene.is('vr-mode')||!B.enabled||B.state!=='rest')return;
+    drag={x:lastPtr.x,y:lastPtr.y};camEl.setAttribute('look-controls','enabled',false);
+  });
+  window.addEventListener('pointerup',e=>{
+    if(!drag)return;const dx=e.clientX-drag.x,dy=drag.y-e.clientY;drag=null;
+    camEl.setAttribute('look-controls','enabled',true);
+    const len=Math.hypot(dx,dy);if(len<25||dy<=0)return;
+    const speed=Math.min(11,Math.max(3,len*.028)),ang=Math.min(75,Math.max(15,Math.atan2(dy,Math.abs(dx))*180/Math.PI))*Math.PI/180;
+    B.vel.set(0,speed*Math.sin(ang),-speed*Math.cos(ang));startFlight();
+  });
+}
+
+let lastT=0;
+AFRAME.registerComponent('lab-tick',{
+  tick(){
+    const cam=this.el.camera;if(!cam)return;cam.getWorldPosition(camPos);
+    for(const m of BILL)if(m.parent)m.lookAt(camPos);
+    const now=performance.now(),dt=Math.min(.05,lastT?(now-lastT)/1000:0);lastT=now;
+    if(ballEl&&B.enabled)ballTick(now,dt);
+    if(anim){
+      const k=Math.min(1,(performance.now()-anim.t0)/anim.dur),n=anim.world.length,i=Math.min(n-1,Math.floor(k*(n-1)));
+      ballMesh.position.set(anim.world[i][0],anim.world[i][1],ZG+.06);
+      trail.geometry.setDrawRange(0,i*6);
+      if(k>=1){const a=anim;anim=null;if(a.land!==null)beep(300,.12,'triangle');a.onDone&&a.onDone(a.land);}
+    }
+  }
+});
+
+/* ---------- UI ---------- */
+let lastClick=0;
+function makeButton(parent,o){
+  const el=document.createElement('a-entity');
+  el.setAttribute('panel',{w:o.w||.32,h:o.h||.1,text:o.label,bg:o.bg||'#1f6fd1',color:'#ffffff',size:o.size||38,align:'center',valign:'middle',pad:8,radius:.035});
+  el.setAttribute('position',o.pos);el.classList.add('clickable');
+  el.addEventListener('mouseenter',()=>el.object3D.scale.set(1.07,1.07,1));
+  el.addEventListener('mouseleave',()=>el.object3D.scale.set(1,1,1));
+  el.addEventListener('click',()=>{const t=performance.now();if(t-lastClick<220)return;lastClick=t;o.onClick&&o.onClick(el);});
+  parent.appendChild(el);return el;
+}
+function makePanel(parent,opts,pos){const el=document.createElement('a-entity');el.setAttribute('panel',opts);el.setAttribute('position',pos);parent.appendChild(el);return el;}
+function clearControls(){while(ctrlEl.firstChild)ctrlEl.removeChild(ctrlEl.firstChild);makePanel(ctrlEl,{w:.86,h:.92,bg:'#eaf4fb',border:'#9cc5e4',radius:.05},'0 0 -0.005');}
+function info(text,h){h=h||.3;return makePanel(ctrlEl,{w:.78,h,text,size:32,bg:'#ffffff',radius:.03,pad:18},`0 ${.44-h/2-.02} 0.002`);}
+
+const DIAL={a:{step:.1,min:-2,max:2,name:'a'},b:{step:.5,min:-6,max:6,name:'b'},c:{step:.5,min:-2,max:6,name:'c'}};
+// builds dial rows starting at y; onChange called after each change
+function dials(keys,y0,onChange){
+  const vals={};
+  keys.forEach((k,i)=>{
+    const y=y0-i*.125,d=DIAL[k];
+    const set=v=>{if(anim)return;Q[k]=r2(Math.max(d.min,Math.min(d.max,v)));S.touched[k]=true;vals[k].setAttribute('panel',{text:`${k} = ${fmt(Q[k])}`});tick();clearGroup(throwG);drawGraph();onChange&&onChange(k);};
+    makeButton(ctrlEl,{label:'−',w:.13,size:56,pos:`-0.3 ${y} 0.004`,onClick:()=>set(Q[k]-d.step)});
+    vals[k]=makePanel(ctrlEl,{w:.4,h:.1,text:`${k} = ${fmt(Q[k])}`,size:40,align:'center',valign:'middle',bg:'#ffffff',pad:6,radius:.03},`0 ${y} 0.004`);
+    makeButton(ctrlEl,{label:'+',w:.13,size:56,pos:`0.3 ${y} 0.004`,onClick:()=>set(Q[k]+d.step)});
+  });
+}
+function launchButton(y,onDone){return makeButton(ctrlEl,{label:'Launch!',w:.5,h:.1,pos:`0 ${y} 0.004`,bg:'#ff7a1a',onClick:()=>launch(onDone)});}
+function setQ(a,b,c){Q.a=a;Q.b=b;Q.c=c;}
+
+/* ---------- steps ---------- */
+function aObservation(){
+  const a=Q.a;
+  if(a===0)return '#a = 0: not a quadratic!\nWith no x² term the graph is a straight line.';
+  let s=a<0?'#a is negative: opens DOWN\nLike a throw: up, then back down.':'#a is positive: opens UP\nLike a valley or a smile.';
+  const m=Math.abs(a);s+=m>=1.5?' Big |a| makes it NARROW.':m<=.3?' Small |a| makes it WIDE.':'';
+  return s;
+}
+function quizStep(n,q){
+  return{title:`Check ${n} of 4`,body:q.text,gate:()=>S.answered[n]!==undefined,
+    setup(){
+      setQ(...q.eq);V.curve=true;V.key=!!q.key;drawGraph();
+      const fb=info('Choose the best answer.',.34);
+      const btns=q.opts.map((o,k)=>makeButton(ctrlEl,{label:o,w:.62,h:.1,pos:`0 ${-.04-k*.14} 0.004`,onClick:()=>pick(k)}));
+      const paint=()=>{const a=S.answered[n];if(a===undefined)return;
+        btns.forEach((b,k)=>b.setAttribute('panel',{bg:k===q.correct?'#2a9d5c':(k===a?'#d64545':'#9aa9b8')}));
+        fb.setAttribute('panel',{text:(a===q.correct?'#Correct!\n':'#Not quite.\n')+q.explain,accent:a===q.correct?'#2a9d5c':'#d64545'});};
+      function pick(k){if(S.answered[n]!==undefined)return;S.answered[n]=k;if(k===q.correct){S.score++;ding();}else buzz();paint();updateNav();}
+      paint();
+    }};
+}
+const CH=[
+  {name:'Land the ball in the bucket at x = 8.',draw:g=>bucket(g,8),
+   check:land=>land!==null&&Math.abs(land-8)<=.3,
+   hint:land=>land===null?'The ball never landed. Make a negative so it comes back down.':land<8?`It landed at x = ${fmt(land)}: too short. Try a bigger b or a less negative a.`:`It landed at x = ${fmt(land)}: too far. Try a smaller b or a more negative a.`},
+  {name:'Throw the ball through the star at (4, 6).',draw:g=>star(g,4,6),
+   check:land=>(land===null||land>4)&&Math.abs(f(4)-6)<=.35,
+   hint:()=>`At x = 4 the ball is at height ${fmt(f(4))}. You need 6. Adjust and try again.`},
+  {name:'Clear the 5 m wall at x = 3 AND land in the bucket at x = 7.',draw:g=>{wall(g,3,5);bucket(g,7);},
+   check:land=>land!==null&&Math.abs(land-7)<=.35&&f(3)>5,
+   hint:land=>f(3)<=5?`At the wall (x = 3) the ball is only ${fmt(f(3))} m high. It needs to be over 5.`:land===null?'Over the wall, but the ball never landed.':`Over the wall! It landed at x = ${fmt(land)}. You need 7.`}
+];
+
+const steps=[
+  {title:'Quadratic Quest',body:'Welcome! Today you will discover how QUADRATIC equations describe things that fly through the air, starting with a ball YOU throw.\n\n#How to play\nPoint your controller at a button and pull the trigger to click.\n\nThe giant graph is in front of you. Your control panel is on your right.\n\nClick Next to begin.',
+   setup(){setQ(-.5,3,1);V.curve=true;drawGraph();info('#Tip\nIf the room feels too high, too low, or turned around, hold the Meta button on your right controller to re-center.',.34);}},
+
+  {title:'Throw the ball!',ball:true,body:'See the orange ball on the stand beside you?\n\n#1. Reach out and squeeze GRIP (or trigger) to pick it up.\n#2. Swing your arm and LET GO to throw it toward the field.\n\nWatch the graph: it tracks your ball\'s flight live. x is how far it has travelled, y is how high it is.\n\nThrow a few times: try one high and one far.\n(Throw once to unlock Next.)',
+   gate:()=>THROWS.length>0,
+   setup(){V.curve=false;V.eqText='Throw the ball!';drawGraph();drawThrowTraces();
+     const fb=info(THROWS.length?throwSummary():'Pick up the ball and throw it!\n\nNo controllers? Press on the ball and drag UP to throw. A longer drag throws harder.',.36);
+     makeButton(ctrlEl,{label:'Clear throws',w:.42,h:.09,size:32,bg:'#7a8a99',pos:'0 -0.1 0.004',onClick:()=>{THROWS.length=0;drawThrowTraces();clearGroup(airG);fb.setAttribute('panel',{text:'Throws cleared. Pick up the ball and throw it!',accent:'#1f6fd1'});updateNav();}});
+     this.onThrow=(rec)=>{drawThrowTraces();fb.setAttribute('panel',rec?{text:throwSummary(),accent:'#2a9d5c'}:{text:'#That was more of a drop!\nTry a stronger throw forward and up.',accent:'#d64545'});if(rec)ding();else buzz();updateNav();};}},
+
+  {title:'Your throw is a parabola',ball:true,body:()=>{const t=THROWS[THROWS.length-1];return `Your last throw followed this equation:\n#${eqText(r2(t.a),r2(t.b),r2(t.c))}\nThe dots are where your ball actually flew. The blue curve is the equation. They match!\n\n#c = ${fmt(t.c)}: your release height. That is how high your hand was when you let go!\n#a = ${fmt(t.a)}: negative, so the curve opens DOWN. Gravity always pulls the ball back down.\n#b = ${fmt(t.b)}: how steeply upward you threw. Bigger b means a steeper launch.\n\nThis curve shape is called a PARABOLA. Throw again and watch the numbers change.`;},
+   setup(){const t=THROWS[THROWS.length-1];setQ(r2(t.a),r2(t.b),r2(t.c));V.curve=true;V.dots=t;drawGraph();
+     info(THROWS.map((r,i)=>`#Throw ${i+1}: ${eqText(r2(r.a),r2(r.b),r2(r.c))}\nlanded ${fmt(r.land)} m, peak ${fmt(r.maxH)} m`).join('\n'),.44);
+     this.onThrow=(rec)=>{if(rec){ding();go(S.step);}else buzz();};}},
+
+  {title:'Reading the graph',body:'To keep the numbers friendly, here is a tidier throw:\n#y = −0.5x² + 3x + 1\nx = how far the ball has travelled (m)\ny = how high the ball is (m)\n\nPlug in any x to find the height. Use the x buttons to slide the green tracer along the curve.\n\nAt x = 0 the height is just c = 1. That is where the ball STARTS.',
+   setup(){setQ(-.5,3,1);V.curve=true;V.yint=true;V.trace=true;S.traceX=2;
+     const fb=info('',.36);
+     const show=()=>{const x=S.traceX;fb.setAttribute('panel',{text:`#At x = ${fmt(x)}:\ny = −0.5(${fmt(x)})² + 3(${fmt(x)}) + 1\ny = ${fmt(f(x))} m high`});drawGraph();};
+     makeButton(ctrlEl,{label:'x −',w:.3,pos:'-0.18 -0.05 0.004',onClick:()=>{S.traceX=Math.max(0,S.traceX-.5);tick();show();}});
+     makeButton(ctrlEl,{label:'x +',w:.3,pos:'0.18 -0.05 0.004',onClick:()=>{S.traceX=Math.min(6,S.traceX+.5);tick();show();}});
+     launchButton(-.2);show();}},
+
+  {title:'The "a" dial',body:'In y = ax² + bx + c, the number a controls the SHAPE.\n\nUse the a buttons and watch the parabola change.\n\n#Try this\n1. Make a bigger and smaller.\n2. Make a POSITIVE. What happens?\n3. What happens when a = 0?\n\n(Make a positive at least once to unlock Next.)',
+   gate:()=>S.triedPos,
+   setup(){setQ(-.5,3,1);V.curve=true;drawGraph();
+     const fb=info(aObservation(),.32);
+     dials(['a'],.0,()=>{if(Q.a>0)S.triedPos=true;fb.setAttribute('panel',{text:aObservation()});updateNav();});
+     launchButton(-.16);}},
+
+  {title:'The "b" and "c" dials',body:'#c = the starting height\nIt moves the whole parabola up or down. It is where the graph crosses the y-axis.\n\n#b = the tilt\nIt slides the peak sideways, like throwing more forward or more backward.\n\nTry all three dials, then Launch to test your throw.\n\n(Change b and c to unlock Next.)',
+   gate:()=>S.touched.b&&S.touched.c,
+   setup(){setQ(-.5,3,1);V.curve=true;V.yint=true;drawGraph();
+     const fb=info('Change b and c and watch what moves.',.24);
+     dials(['a','b','c'],.1,k=>{fb.setAttribute('panel',{text:k==='c'?`#c = ${fmt(Q.c)}\nThe ball now starts ${fmt(Q.c)} m high.`:k==='b'?`#b = ${fmt(Q.b)}\nSee how the peak slides sideways?`:aObservation()});updateNav();});
+     launchButton(-.3);}},
+
+  {title:'The key points',body:'#Vertex (gold)\nThe turning point. For a throw, it is the HIGHEST point.\n\n#Axis of symmetry (purple)\nThe line through the vertex: x = −b ÷ 2a. The two sides are mirror images.\n\n#Roots (red)\nWhere y = 0: where the ball hits the ground. Also called zeros or x-intercepts.\n\nChange the dials. Can you make a parabola with NO roots? With exactly one?',
+   setup(){setQ(-.5,3,1);V.curve=true;V.key=true;drawGraph();
+     const fb=info('',.24);
+     const show=()=>{const r=roots();fb.setAttribute('panel',{text:Q.a===0?'#a = 0 is a line, not a parabola.':r.length===0?'#No real roots!\nThe parabola never touches the x-axis.':r.length===1?'#Exactly one root!\nThe vertex sits right on the x-axis.':`#Two roots\nx = ${fmt(r[0])} and x = ${fmt(r[1])}`});};
+     dials(['a','b','c'],.1,show);launchButton(-.3);show();}},
+
+  {title:'Challenges',body:()=>S.ch>=3?'#All 3 challenges complete!\n\nYou used a, b, and c to control a throw: that is exactly how engineers and athletes think about motion.\n\nClick Next for a quick check.':`#Challenge ${S.ch+1} of 3\n${CH[S.ch].name}\n\nUse the dials to set up your throw, then click Launch to test it. Keep adjusting until you hit it!\n\nHint: think about what each dial does.`,
+   gate:()=>S.ch>=3,
+   setup(){setQ(-.5,3,1);V.curve=true;V.key=false;V.target=S.ch<3?CH[S.ch].draw:null;drawGraph();
+     const fb=info(S.ch<3?CH[S.ch].name:'#All done!',.24);
+     if(S.ch>=3)return;
+     dials(['a','b','c'],.1);
+     launchButton(-.3,land=>{
+       const c=CH[S.ch];
+       if(c.check(land)){ding();S.ch++;fb.setAttribute('panel',{text:'#Nailed it!\nLoading the next challenge…',accent:'#2a9d5c'});setTimeout(()=>go(S.step),1300);}
+       else{buzz();fb.setAttribute('panel',{text:'#Not yet.\n'+c.hint(land),accent:'#d64545'});}
+     });}},
+
+  quizStep(1,{text:'The parabola on the graph is\n#y = 2x² − 4x + 1\n\nWhich way does it open?',eq:[2,-4,1],
+    opts:['Up','Down','You can\'t tell'],correct:0,explain:'a = 2 is positive, so the parabola opens UP.'}),
+  quizStep(2,{text:'A ball\'s path is\n#y = −x² + 6x\n\nHow high is the ball when x = 2?',eq:[-1,6,0],
+    opts:['8 m','16 m','4 m'],correct:0,explain:'y = −(2)² + 6(2) = −4 + 12 = 8 m. (Square 2 first, then apply the negative.)'}),
+  quizStep(3,{text:'This parabola has roots at x = 1 and x = 5.\n\nWhere is its axis of symmetry?',eq:[-.5,3,-2.5],key:true,
+    opts:['x = 3','x = 6','x = 4'],correct:0,explain:'The axis is halfway between the roots: (1 + 5) ÷ 2 = 3.'}),
+  quizStep(4,{text:'A ball\'s path is\n#y = −0.5x² + 2x + 3\n\nHow high was the ball when it was thrown (at x = 0)?',eq:[-.5,2,3],
+    opts:['3 m','2 m','−0.5 m'],correct:0,explain:'At x = 0, the x² and x terms are 0, so y = c = 3 m.'}),
+
+  {title:'Quest complete!',ball:true,body:()=>`You scored ${S.score} out of 4 on the checks.\n\n#Exit ticket\nTake off your headset. On paper, explain what a, b, and c each do to a parabola. Use a basketball shot as your example.\n\nFree play: the dials are unlocked, and the ball is back on its stand. Design the coolest throw you can!`,
+   setup(){setQ(-.5,3,1);V.curve=true;V.key=true;drawGraph();
+     info(`#Score: ${S.score} / 4\nFree play: try to make the highest throw that still lands.`,.24);
+     dials(['a','b','c'],.1);launchButton(-.3);
+     makeButton(ctrlEl,{label:'Start over',w:.36,h:.08,size:32,pos:'0 -0.41 0.004',bg:'#7a8a99',onClick:()=>{THROWS.length=0;Object.assign(S,{score:0,answered:{},launched:false,triedPos:false,touched:{a:false,b:false,c:false},ch:0});go(0);}});}}
+];
+
+function updateNav(){
+  const st=steps[S.step],locked=st.gate&&!st.gate(),last=S.step===steps.length-1;
+  backBtn.object3D.visible=S.step>0;backBtn.classList.toggle('clickable',S.step>0);
+  nextBtn.object3D.visible=!last;nextBtn.classList.toggle('clickable',!last);
+  nextBtn.setAttribute('panel',{bg:locked?'#9aa9b8':'#2a9d5c',text:locked?'Next (locked)':'Next'});
+  progEl.setAttribute('panel',{text:`Step ${S.step+1} of ${steps.length}`});
+  if(st.title==='Challenges')mainEl.setAttribute('panel',{text:st.body()});
+}
+function go(i){
+  S.step=Math.max(0,Math.min(steps.length-1,i));const st=steps[S.step];
+  anim=null;clearGroup(throwG);clearGroup(traceG);clearGroup(liveG);Object.assign(V,{curve:true,key:false,yint:false,trace:false,target:null,eqText:'',dots:null});
+  setBallEnabled(!!st.ball);if(!st.ball)clearGroup(airG);
+  clearControls();
+  mainEl.setAttribute('panel',{title:st.title,text:typeof st.body==='function'?st.body():st.body});
+  st.setup&&st.setup();updateNav();
+}
+
+/* ---------- build ---------- */
+function floorTexture(){
+  const cv=document.createElement('canvas');cv.width=cv.height=256;const c=cv.getContext('2d');
+  c.fillStyle='#7fbf5a';c.fillRect(0,0,256,256);c.fillStyle='#76b552';c.fillRect(0,0,256,128);
+  const t=new THREE.CanvasTexture(cv);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(20,20);t.colorSpace=THREE.SRGBColorSpace;return t;
+}
+function buildScene(){
+  const scene=document.querySelector('a-scene');
+  document.getElementById('floor').getObject3D('mesh').material=new THREE.MeshStandardMaterial({map:floorTexture(),roughness:1});
+  const root=scene.object3D;
+  // graph board
+  const gw=(XMAX-XMIN)*K,gh=(YMAX-YMIN)*K,cx=wx((XMIN+XMAX)/2),cy=wy((YMIN+YMAX)/2);
+  const frame=new THREE.Mesh(new THREE.BoxGeometry(gw+.08,gh+.08,.04),new THREE.MeshStandardMaterial({color:'#3d6e94'}));frame.position.set(cx,cy,ZG-.03);root.add(frame);
+  const grid=new THREE.Mesh(new THREE.PlaneGeometry(gw,gh),new THREE.MeshBasicMaterial({map:gridTexture()}));grid.position.set(cx,cy,ZG);root.add(grid);
+  const ground=ribbon([[wx(XMIN),wy(0)],[wx(XMAX),wy(0)]],.03,new THREE.MeshBasicMaterial({color:'#3f8f2f'}),ZG+.01);root.add(ground);
+  for(const sx of [-1,1]){const leg=new THREE.Mesh(new THREE.CylinderGeometry(.03,.03,wy(YMIN)),new THREE.MeshStandardMaterial({color:'#3d6e94'}));leg.position.set(cx+sx*(gw/2-.1),wy(YMIN)/2,ZG-.05);root.add(leg);}
+  dyn=new THREE.Group();root.add(dyn);throwG=new THREE.Group();root.add(throwG);
+  traceG=new THREE.Group();root.add(traceG);liveG=new THREE.Group();root.add(liveG);airG=new THREE.Group();root.add(airG);
+  setupBallInput(scene);
+  // field decoration: goalposts and trees far away
+  for(let i=0;i<14;i++){const a=i/14*Math.PI*2,r=9+(i%3);const t=new THREE.Mesh(new THREE.ConeGeometry(.6,2.2,8),mk('#2f7d3a'));t.position.set(Math.cos(a)*r,1.1,Math.sin(a)*r);root.add(t);}
+  eqEl=document.getElementById('eq');mainEl=document.getElementById('main');ctrlEl=document.getElementById('controls');
+  const nav=document.getElementById('nav');
+  backBtn=makeButton(nav,{label:'Back',w:.32,h:.11,pos:'-0.42 0 0',bg:'#7a8a99',onClick:()=>go(S.step-1)});
+  nextBtn=makeButton(nav,{label:'Next',w:.42,h:.11,pos:'0.36 0 0',bg:'#2a9d5c',onClick:()=>{const st=steps[S.step];if(st.gate&&!st.gate()){buzz();return;}go(S.step+1);}});
+  progEl=makePanel(nav,{w:.4,h:.07,text:'',size:30,align:'center',valign:'middle',bg:'none'},'0 -0.1 0');
+  go(0);document.getElementById('loading').remove();
+}
+document.addEventListener('DOMContentLoaded',()=>{
+  const scene=document.querySelector('a-scene');
+  if(scene.hasLoaded)buildScene();else scene.addEventListener('loaded',buildScene);
+  scene.addEventListener('enter-vr',()=>{document.getElementById('hint').style.display='none';});
+  document.getElementById('hideHint').addEventListener('click',()=>{document.getElementById('hint').style.display='none';});
+});
+}
+</script>
+
+<a-scene lab-tick renderer="antialias: true" background="color: #bfe0f5" cursor="rayOrigin: mouse" raycaster="objects: .clickable"
+  vr-mode-ui="enabled: true" loading-screen="enabled: false" webxr="referenceSpaceType: local-floor">
+  <a-entity id="rig">
+    <a-entity id="cam" camera look-controls="magicWindowTrackingEnabled: false" wasd-controls="enabled: false" position="0 1.6 0.9"></a-entity>
+    <a-entity laser-controls="hand: right; model: false" raycaster="objects: .clickable; far: 8; lineColor: #ffd166; lineOpacity: 0.9"></a-entity>
+    <a-entity laser-controls="hand: left; model: false" raycaster="objects: .clickable; far: 8; lineColor: #ffd166; lineOpacity: 0.9"></a-entity>
+  </a-entity>
+  <a-entity light="type: ambient; intensity: 0.8"></a-entity>
+  <a-entity light="type: directional; intensity: 1.5; color: #fff6e8" position="2 4 3"></a-entity>
+  <!-- ball stand beside the student's right hand -->
+  <a-entity id="stand">
+    <a-cylinder position="0.45 0.5 -0.36" radius="0.05" height="1.0" color="#3d6e94"></a-cylinder>
+    <a-cylinder position="0.45 1.0 -0.36" radius="0.11" height="0.02" color="#f4f1ea"></a-cylinder>
+  </a-entity>
+  <a-sphere id="ball" class="clickable" radius="0.06" color="#ff7a1a" segments-width="24" segments-height="16" position="0.45 1.06 -0.36"></a-sphere>
+  <a-plane id="floor" rotation="-90 0 0" width="60" height="60"></a-plane>
+
+  <!-- equation sign above the graph -->
+  <a-entity id="eq" position="0.4 2.75 -2.4" panel="w: 1.5; h: 0.22; size: 76; align: center; valign: middle; bg: #14324a; color: #ffffff; pad: 10; radius: 0.05"></a-entity>
+
+  <!-- lesson board, to the left, angled toward the student -->
+  <a-entity position="-1.75 1.55 -1.55" rotation="0 42 0">
+    <a-box position="0 0 -0.03" width="1.32" height="1.12" depth="0.04" color="#3d6e94"></a-box>
+    <a-entity id="main" panel="w: 1.24; h: 1.04; size: 34; pad: 34; radius: 0.03"></a-entity>
+    <a-entity id="nav" position="0 -0.68 0"></a-entity>
+  </a-entity>
+
+  <!-- control station on the right -->
+  <a-entity id="controls" position="1.15 0.98 -0.8" rotation="-25 -45 0"></a-entity>
+</a-scene>
+</body>
+</html>
