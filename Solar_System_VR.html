@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solar System Explorer VR</title>
+<style>
+/* VOICE: awe-filled space mission, Grade 6. IDEA: floating in space beside a giant glowing model of the solar system.
+   PICTURE: the 3D scene. COLOUR: deep space navy, sun gold, planet colours. TYPE: system sans. LAYOUT: full-screen scene. */
+html,body{margin:0;height:100%;background:#050b18;font:16px/1.4 system-ui,"Segoe UI",Roboto,Arial,sans-serif;overflow:hidden}
+#loading{position:fixed;inset:0;display:grid;place-items:center;color:#e8f0ff;font-size:20px;z-index:5;background:#050b18}
+#hint{position:fixed;left:12px;top:12px;z-index:4;background:rgba(20,40,80,.9);color:#fff;padding:10px 14px;border-radius:10px;max-width:min(360px,80vw);font-size:14px}
+#hint b{color:#ffd166}
+#hint button{margin-top:8px;font:inherit;background:#ffd166;border:0;border-radius:8px;padding:6px 12px;cursor:pointer}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="loading">Launching Solar System Explorer…</div>
+<div id="hint"><b>Solar System Explorer</b> · Grade 6 Science: Space<br>
+On a Meta Quest: tap the <b>VR goggles</b> button (bottom right), then point and pull the trigger.<br>
+On a laptop or phone: drag to look around (the mission board is to your left), click or tap planets and buttons.
+<br><button id="hideHint" type="button">Got it</button></div>
+
+<script src="https://cdn.jsdelivr.net/npm/aframe@1.7.1/dist/aframe-v1.7.1.min.js"></script>
+<script>
+{
+const FONT='system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',PPM=512;
+
+/* ---------- canvas text ---------- */
+function rr(c,x,y,w,h,r){c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath();}
+function layout(c,text,size,maxW){const out=[];for(const para of String(text).split('\n')){const bold=para.startsWith('#'),p=bold?para.slice(1):para;c.font=(bold?'700 ':'400 ')+size+'px '+FONT;if(!p.trim()){out.push({t:'',gap:true});continue;}let line='';for(const w of p.split(' ')){const t=line?line+' '+w:w;if(c.measureText(t).width>maxW&&line){out.push({t:line,bold});line=w;}else line=t;}out.push({t:line,bold});}return out;}
+function drawPanel(cv,d){
+  const W=Math.max(8,Math.round(d.w*PPM)),H=Math.max(8,Math.round(d.h*PPM));cv.width=W;cv.height=H;const c=cv.getContext('2d');c.clearRect(0,0,W,H);
+  if(d.bg!=='none'){c.globalAlpha=d.opacity;rr(c,2,2,W-4,H-4,Math.min(d.radius*PPM,H/2-2));c.fillStyle=d.bg;c.fill();if(d.border){c.lineWidth=6;c.strokeStyle=d.border;c.stroke();}c.globalAlpha=1;}
+  const pad=d.pad,maxW=W-pad*2;let size=d.size,lines,total,titleH;
+  for(;;){lines=layout(c,d.text,size,maxW);titleH=d.title?size*1.3*1.25+size*.35:0;total=titleH+lines.reduce((a,l)=>a+(l.gap?size*.55:size*1.3),0);if(total<=H-pad*2||size<=14)break;size-=2;}
+  let y=d.valign==='middle'?(H-total)/2:pad;c.textBaseline='top';c.textAlign=d.align;const x=d.align==='center'?W/2:pad;
+  if(d.title){c.font='800 '+Math.round(size*1.3)+'px '+FONT;c.fillStyle=d.accent;c.fillText(d.title,x,y);y+=titleH;}
+  for(const l of lines){if(l.gap){y+=size*.55;continue;}c.font=(l.bold?'700 ':'400 ')+size+'px '+FONT;c.fillStyle=l.bold?d.accent:d.color;c.fillText(l.t,x,y+size*.12);y+=size*1.3;}
+}
+const PD={w:1,h:.3,text:'',title:'',bg:'#ffffff',color:'#14324a',accent:'#1f6fd1',size:40,align:'left',valign:'top',radius:.04,pad:28,opacity:1,border:''};
+function makeTextMesh(o){const d=Object.assign({},PD,o),cv=document.createElement('canvas');drawPanel(cv,d);const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=4;return new THREE.Mesh(new THREE.PlaneGeometry(d.w,d.h),new THREE.MeshBasicMaterial({map:t,transparent:true,depthWrite:false}));}
+AFRAME.registerComponent('panel',{
+  schema:{w:{default:1},h:{default:.3},text:{default:''},title:{default:''},bg:{default:'#ffffff'},color:{default:'#14324a'},accent:{default:'#1f6fd1'},size:{default:40},align:{default:'left'},valign:{default:'top'},radius:{default:.04},pad:{default:28},opacity:{default:1},border:{default:''}},
+  init(){this.cv=document.createElement('canvas');this.tex=new THREE.CanvasTexture(this.cv);this.tex.colorSpace=THREE.SRGBColorSpace;this.tex.anisotropy=4;this.mesh=new THREE.Mesh(new THREE.PlaneGeometry(1,1),new THREE.MeshBasicMaterial({map:this.tex,transparent:true}));this.el.setObject3D('mesh',this.mesh);},
+  update(){drawPanel(this.cv,this.data);this.tex.needsUpdate=true;this.mesh.scale.set(this.data.w,this.data.h,1);}
+});
+
+/* ---------- sound ---------- */
+let actx=null;
+function beep(f,d,t){try{actx=actx||new(window.AudioContext||window.webkitAudioContext)();const o=actx.createOscillator(),g=actx.createGain();o.type=t||'sine';o.frequency.value=f;g.gain.setValueAtTime(.1,actx.currentTime);g.gain.exponentialRampToValueAtTime(.0001,actx.currentTime+d);o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+d);}catch(e){}}
+const ding=()=>{beep(660,.12);setTimeout(()=>beep(990,.2),110);},buzz=()=>beep(180,.25,'square'),tick=()=>beep(880,.05),chime=()=>{beep(520,.1);setTimeout(()=>beep(780,.15),90);};
+
+/* ---------- planet data ---------- */
+const P=[
+ {name:'Mercury',group:'inner',kind:'Rocky inner planet',dist:'58 million km (0.4 AU)',spin:'59 Earth days',year:'88 Earth days',moons:'0',km:'4,879 km',
+  fact:'The smallest planet. With almost no air to hold in heat, days reach about 430 °C and nights drop to about −180 °C.',
+  explore:'The MESSENGER spacecraft orbited Mercury and found ice hiding in craters that never see sunlight.',
+  orbit:.24,r:.028,years:.24,tex:{type:'rocky',base:'#9a9590',spots:['#7d7873','#b5b0aa']}},
+ {name:'Venus',group:'inner',kind:'Rocky inner planet',dist:'108 million km (0.7 AU)',spin:'243 Earth days (longer than its year!)',year:'225 Earth days',moons:'0',km:'12,104 km',
+  fact:'The hottest planet, about 465 °C. Its thick clouds trap heat. Studying Venus helps scientists understand how greenhouse gases warm Earth.',
+  explore:'Soviet Venera landers sent back the first photos from its surface, then were crushed and cooked within about 2 hours.',
+  orbit:.33,r:.042,years:.62,tex:{type:'bands',cols:['#e8cf94','#d9b36a','#f0dcae','#c99e55'],soft:true}},
+ {name:'Earth',group:'inner',kind:'Rocky inner planet',dist:'150 million km (1 AU)',spin:'24 hours',year:'365 days',moons:'1',km:'12,742 km',
+  fact:'The only planet known to have life. About 71% of its surface is covered in water.',
+  explore:'Satellites orbiting Earth photograph weather, wildfires and melting sea ice every day. Exploring space helps us study our own planet.',
+  orbit:.43,r:.045,years:1,tex:{type:'earth'}},
+ {name:'Mars',group:'inner',kind:'Rocky inner planet',dist:'228 million km (1.5 AU)',spin:'24.6 hours',year:'687 Earth days',moons:'2',km:'6,779 km',
+  fact:'Home to Olympus Mons, a volcano about 2.5 times taller than Mount Everest. Its red colour comes from rusty dust.',
+  explore:'Rovers like Curiosity and Perseverance found rocks that formed in ancient lakes and rivers, so Mars once had liquid water.',
+  orbit:.53,r:.034,years:1.88,tex:{type:'rocky',base:'#c1562f',spots:['#9c3f20','#d9774a'],caps:true}},
+ {name:'Jupiter',group:'outer',kind:'Gas giant (outer planet)',dist:'778 million km (5.2 AU)',spin:'10 hours',year:'12 Earth years',moons:'more than 90 known',km:'139,820 km',
+  fact:'The biggest planet: more than 1,300 Earths could fit inside. The Great Red Spot is a storm wider than Earth that has raged for centuries.',
+  explore:'The Juno spacecraft orbits Jupiter and peers beneath its swirling clouds.',
+  orbit:.82,r:.1,years:11.9,tex:{type:'bands',cols:['#d8c3a5','#b07f55','#efe2cc','#a8673f','#e3cfb2'],spot:true}},
+ {name:'Saturn',group:'outer',kind:'Gas giant (outer planet)',dist:'1.4 billion km (9.5 AU)',spin:'10.7 hours',year:'29 Earth years',moons:'more than 140 known (the most of any planet)',km:'116,460 km',
+  fact:'Its rings are made of chunks of ice and rock. Saturn is so light for its size that it would float in a (giant!) bathtub.',
+  explore:'The Cassini spacecraft discovered water spraying from geysers on Saturn\'s moon Enceladus.',
+  orbit:1.0,r:.085,years:29.5,ring:true,tex:{type:'bands',cols:['#e9d8a6','#cdb37a','#f3e7c4','#bfa067'],soft:true}},
+ {name:'Uranus',group:'outer',kind:'Ice giant (outer planet)',dist:'2.9 billion km (19 AU)',spin:'17 hours',year:'84 Earth years',moons:'more than 25 known',km:'50,724 km',
+  fact:'It is tipped on its side, so it rolls around the Sun like a ball instead of spinning like a top.',
+  explore:'Only one spacecraft has ever visited: Voyager 2 flew past in 1986.',
+  orbit:1.16,r:.065,years:84,tex:{type:'bands',cols:['#9fe3e8','#8ad3db','#b6eef0'],soft:true}},
+ {name:'Neptune',group:'outer',kind:'Ice giant (outer planet)',dist:'4.5 billion km (30 AU)',spin:'16 hours',year:'165 Earth years',moons:'16 known',km:'49,244 km',
+  fact:'It has the fastest winds in the solar system, over 2,000 km/h. It was found using math before anyone saw it in a telescope!',
+  explore:'Voyager 2 is the only spacecraft to visit, flying past in 1989.',
+  orbit:1.3,r:.063,years:165,tex:{type:'bands',cols:['#3f6fd8','#2d55b5','#5a88e6'],soft:true,spotDark:true}},
+];
+const DIAM={Mercury:4879,Venus:12104,Earth:12742,Mars:6779,Jupiter:139820,Saturn:116460,Uranus:50724,Neptune:49244};
+
+/* ---------- procedural planet textures ---------- */
+let seed=7;const rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647;};
+function planetTexture(t){
+  const W=512,H=256,cv=document.createElement('canvas');cv.width=W;cv.height=H;const c=cv.getContext('2d');
+  if(t.type==='bands'){
+    for(let y=0;y<H;y++){const k=y/H,i=Math.floor((Math.sin(k*(t.soft?9:22)+Math.sin(k*47)*.6)*.5+.5)*t.cols.length)%t.cols.length;c.fillStyle=t.cols[i];c.fillRect(0,y,W,1);}
+    c.globalAlpha=.25;for(let i=0;i<120;i++){c.fillStyle=t.cols[i%t.cols.length];const y=rnd()*H;c.fillRect(rnd()*W,y,40+rnd()*160,2+rnd()*3);}c.globalAlpha=1;
+    if(t.spot){c.fillStyle='#b4452a';c.beginPath();c.ellipse(W*.62,H*.64,30,15,0,0,7);c.fill();c.fillStyle='#d26a45';c.beginPath();c.ellipse(W*.62,H*.64,18,8,0,0,7);c.fill();}
+    if(t.spotDark){c.fillStyle='#1f3f8f';c.beginPath();c.ellipse(W*.4,H*.6,22,11,0,0,7);c.fill();}
+  }else if(t.type==='rocky'){
+    c.fillStyle=t.base;c.fillRect(0,0,W,H);
+    for(let i=0;i<260;i++){c.fillStyle=t.spots[i%2];c.globalAlpha=.35+rnd()*.4;c.beginPath();c.arc(rnd()*W,rnd()*H,2+rnd()*12,0,7);c.fill();}
+    c.globalAlpha=1;if(t.caps){c.fillStyle='#f3f1ee';c.fillRect(0,0,W,12);c.fillRect(0,H-10,W,10);}
+  }else{ // earth
+    c.fillStyle='#2b67c9';c.fillRect(0,0,W,H);
+    for(let i=0;i<26;i++){const x=rnd()*W,y=H*.15+rnd()*H*.7;c.fillStyle=i%3?'#3f9a4a':'#8b7a4a';c.beginPath();c.ellipse(x,y,20+rnd()*55,12+rnd()*30,rnd()*3,0,7);c.fill();}
+    c.globalAlpha=.6;c.fillStyle='#ffffff';for(let i=0;i<40;i++){c.beginPath();c.ellipse(rnd()*W,rnd()*H,10+rnd()*40,3+rnd()*6,0,0,7);c.fill();}
+    c.globalAlpha=1;c.fillRect(0,0,W,14);c.fillRect(0,H-14,W,14);
+  }
+  const tex=new THREE.CanvasTexture(cv);tex.colorSpace=THREE.SRGBColorSpace;tex.anisotropy=4;return tex;
+}
+function ringTexture(){
+  const cv=document.createElement('canvas');cv.width=256;cv.height=4;const c=cv.getContext('2d');
+  for(let x=0;x<256;x++){const a=.35+.5*Math.abs(Math.sin(x*.21)*Math.sin(x*.05));c.fillStyle=`rgba(225,205,160,${x<20||x>246?0:a})`;c.fillRect(x,0,1,4);}
+  const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;return t;
+}
+function makeRing(r,tex){ // ring with radial UVs
+  const g=new THREE.RingGeometry(r*1.3,r*2.2,64,1),pos=g.attributes.position,uv=g.attributes.uv,v=new THREE.Vector3();
+  for(let i=0;i<pos.count;i++){v.fromBufferAttribute(pos,i);uv.setXY(i,(v.length()-r*1.3)/(r*.9),.5);}
+  const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({map:tex,transparent:true,side:THREE.DoubleSide,depthWrite:false}));m.rotation.x=-Math.PI/2+.45;return m;
+}
+function glowSprite(size,color){
+  const cv=document.createElement('canvas');cv.width=cv.height=128;const c=cv.getContext('2d'),g=c.createRadialGradient(64,64,0,64,64,64);
+  g.addColorStop(0,color);g.addColorStop(.35,color.replace('1)','.45)'));g.addColorStop(1,'rgba(255,160,40,0)');c.fillStyle=g;c.fillRect(0,0,128,128);
+  const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv),blending:THREE.AdditiveBlending,depthWrite:false,transparent:true}));s.scale.set(size,size,1);return s;
+}
+function sunMesh(radius){
+  const cv=document.createElement('canvas');cv.width=256;cv.height=128;const c=cv.getContext('2d');c.fillStyle='#ffb21f';c.fillRect(0,0,256,128);
+  for(let i=0;i<500;i++){c.fillStyle=rnd()<.5?'rgba(255,230,120,.5)':'rgba(240,120,20,.4)';c.beginPath();c.arc(rnd()*256,rnd()*128,1+rnd()*4,0,7);c.fill();}
+  const t=new THREE.CanvasTexture(cv);t.colorSpace=THREE.SRGBColorSpace;
+  const g=new THREE.Group();g.add(new THREE.Mesh(new THREE.SphereGeometry(radius,48,32),new THREE.MeshBasicMaterial({map:t})));g.add(glowSprite(radius*5,'rgba(255,190,60,1)'));return g;
+}
+const TEX=[];
+function planetMesh(i,radius){
+  const p=P[i];TEX[i]=TEX[i]||planetTexture(p.tex);
+  const g=new THREE.Group(),m=new THREE.Mesh(new THREE.SphereGeometry(radius,40,28),new THREE.MeshStandardMaterial({map:TEX[i],roughness:.85}));
+  if(p.name==='Uranus')m.rotation.z=1.7;g.add(m);g.userData.spinner=m;
+  if(p.ring){RING=RING||ringTexture();g.add(makeRing(radius,RING));}
+  return g;
+}
+let RING=null;
+
+/* ---------- labels that face the viewer ---------- */
+const BILL=[],camPos=new THREE.Vector3();
+function label(parent,text,x,y,z,o){const m=makeTextMesh(Object.assign({text,w:.26,h:.07,size:40,align:'center',valign:'middle',bg:'rgba(10,25,55,.85)',color:'#ffffff',pad:6,radius:.03},o||{}));m.position.set(x,y,z);parent.add(m);BILL.push(m);return m;}
+
+/* ---------- state ---------- */
+const S={step:0,score:0,answered:{},visited:new Set(),sortList:[],sortI:0,tech:new Set(),sel:-1};
+let orreryEl,orrery,planetEls=[],inspect,inspectEl,sizeScene,probe,mainEl,ctrlEl,backBtn,nextBtn,progEl,selRing,mode='orrery';
+
+/* ---------- UI helpers ---------- */
+let lastClick=0;
+function makeButton(parent,o){
+  const el=document.createElement('a-entity');
+  el.setAttribute('panel',{w:o.w||.32,h:o.h||.09,text:o.label,bg:o.bg||'#2f5fd0',color:'#ffffff',size:o.size||36,align:'center',valign:'middle',pad:8,radius:.035});
+  el.setAttribute('position',o.pos);el.classList.add('clickable');
+  el.addEventListener('mouseenter',()=>el.object3D.scale.set(1.07,1.07,1));el.addEventListener('mouseleave',()=>el.object3D.scale.set(1,1,1));
+  el.addEventListener('click',()=>{const t=performance.now();if(t-lastClick<220)return;lastClick=t;o.onClick&&o.onClick(el);});
+  parent.appendChild(el);return el;
+}
+function makePanel(parent,opts,pos){const el=document.createElement('a-entity');el.setAttribute('panel',opts);el.setAttribute('position',pos);parent.appendChild(el);return el;}
+function clearControls(){while(ctrlEl.firstChild)ctrlEl.removeChild(ctrlEl.firstChild);makePanel(ctrlEl,{w:.86,h:.94,bg:'#e9eefb',border:'#8ea6e0',radius:.05},'0 0 -0.005');}
+function info(text,h){h=h||.3;return makePanel(ctrlEl,{w:.78,h,text,size:32,bg:'#ffffff',radius:.03,pad:18,accent:'#2f5fd0'},`0 ${.45-h/2-.02} 0.002`);}
+
+/* ---------- planet selection ---------- */
+function planetInfo(i){const p=P[i];return `#${p.kind}\nDistance from the Sun: ${p.dist}\nSize: ${p.km} across\nSpins once every: ${p.spin}\nOne trip around the Sun: ${p.year}\nMoons: ${p.moons}\n\n${p.fact}\n\n#How we know\n${p.explore}`;}
+function showInspect(i){
+  while(inspect.children.length)inspect.remove(inspect.children[0]);
+  for(let k=BILL.length-1;k>=0;k--)if(!BILL[k].parent)BILL.splice(k,1);
+  S.sel=i;if(i<0){selRing.visible=false;return;}
+  const g=planetMesh(i,.24);inspect.add(g);label(inspect,P[i].name,0,P[i].ring?.42:.36,0,{w:.4,h:.1,size:56,bg:'rgba(255,209,102,.95)',color:'#10203a'});
+  selRing.visible=true;
+}
+function selectPlanet(i){
+  const st=steps[S.step];if(!st.onPlanet)return;st.onPlanet(i);
+}
+
+/* ---------- steps ---------- */
+function quizStep(n,q){
+  return{title:`Check ${n} of 4`,body:q.text,gate:()=>S.answered[n]!==undefined,
+    setup(){if(q.show!=null)showInspect(q.show);
+      const fb=info('Choose the best answer.',.34);
+      const btns=q.opts.map((o,k)=>makeButton(ctrlEl,{label:o,w:.7,h:.1,pos:`0 ${-.04-k*.135} 0.004`,size:30,onClick:()=>pick(k)}));
+      const paint=()=>{const a=S.answered[n];if(a===undefined)return;btns.forEach((b,k)=>b.setAttribute('panel',{bg:k===q.correct?'#2a9d5c':(k===a?'#d64545':'#9aa9b8')}));
+        fb.setAttribute('panel',{text:(a===q.correct?'#Correct!\n':'#Not quite.\n')+q.explain,accent:a===q.correct?'#2a9d5c':'#d64545'});};
+      function pick(k){if(S.answered[n]!==undefined)return;S.answered[n]=k;if(k===q.correct){S.score++;ding();}else buzz();paint();updateNav();}
+      paint();}};
+}
+const TECH=[
+ ['Telescopes','#Telescopes\nLook from Earth or from space. The James Webb Space Telescope can see storms and moons on planets billions of kilometres away.'],
+ ['Flybys','#Flybys\nA spacecraft zooms past a planet and takes pictures. Voyager 2 is the only spacecraft to visit Uranus (1986) and Neptune (1989).'],
+ ['Orbiters','#Orbiters\nCircle a planet for months or years. Juno orbits Jupiter, and satellites orbiting Earth track our weather, wildfires and sea ice.'],
+ ['Landers & rovers','#Landers and rovers\nTouch down and study rocks up close. The Perseverance rover is exploring an old lake bed on Mars and collecting rock samples.'],
+];
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+
+const steps=[
+ {title:'Solar System Explorer',body:'Welcome, space explorer!\n\nYou are floating in space beside a model of our solar system: the Sun and the 8 planets that travel around it.\n\n#How to play\nPoint your controller at a planet or a button and pull the trigger to click.\n\nThe mission board is here on your left. Your control panel is on your right.\n\nClick Next to begin.',
+  setup(){showInspect(-1);info('#Tip\nIf the room feels too high, too low, or turned around, hold the Meta button on your right controller to re-center.\n\nIn this model, sizes and distances are NOT to scale. We will see the real sizes later!',.5);}},
+
+ {title:'Visit every planet',body:'Click each planet to fly in for a closer look. You can click the planets in the model, or use the buttons on your control panel.\n\nFor each one, notice:\n• how far it is from the Sun\n• how long its year is\n• what it is made of\n\n(Visit all 8 planets to unlock Next.)',
+  gate:()=>S.visited.size===8,
+  setup(){showInspect(S.sel);
+    const fb=info('',.24);const show=()=>fb.setAttribute('panel',{text:S.visited.size===8?'#All 8 planets visited!\nClick Next when you are ready.':`#Visited ${S.visited.size} of 8\nClick a planet to visit it.`,accent:S.visited.size===8?'#2a9d5c':'#2f5fd0'});
+    P.forEach((p,i)=>makeButton(ctrlEl,{label:(S.visited.has(i)?'✓ ':'')+p.name,w:.37,h:.085,size:32,bg:S.visited.has(i)?'#2a9d5c':'#2f5fd0',pos:`${i%2?.195:-.195} ${.07-Math.floor(i/2)*.11} 0.004`,onClick:()=>selectPlanet(i)}));
+    this.onPlanet=i=>{const first=!S.visited.has(i);S.visited.add(i);showInspect(i);mainEl.setAttribute('panel',{title:P[i].name,text:planetInfo(i)});chime();
+      if(first){go(S.step,true);}else show();updateNav();};
+    show();}},
+
+ {title:'Inner and outer planets',body:'The planets come in two groups.\n\n#Inner planets: Mercury, Venus, Earth, Mars\nSmall and ROCKY, with solid ground. They are close to the Sun and have short years.\n\n#Outer planets: Jupiter, Saturn, Uranus, Neptune\nHuge GIANTS made mostly of gas and ice, with no solid surface to stand on. They are far from the Sun and take many years to orbit.\n\nBetween the two groups is the asteroid belt: millions of rocky chunks.\n\nSort each planet on your control panel. (Sort all 8 to unlock Next.)',
+  gate:()=>S.sortI>=8,
+  setup(){if(!S.sortList.length)S.sortList=shuffle([0,1,2,3,4,5,6,7]);
+    const fb=info('',.3);
+    const show=()=>{if(S.sortI>=8){showInspect(-1);fb.setAttribute('panel',{text:'#All sorted!\nInner = small and rocky.\nOuter = giant gas and ice worlds.',accent:'#2a9d5c'});return;}
+      const i=S.sortList[S.sortI];showInspect(i);fb.setAttribute('panel',{text:`#Planet ${S.sortI+1} of 8: ${P[i].name}\nWhich group does it belong to?`,accent:'#2f5fd0'});};
+    const answer=g=>{if(S.sortI>=8)return;const i=S.sortList[S.sortI];
+      if(P[i].group===g){ding();S.sortI++;show();updateNav();}
+      else{buzz();fb.setAttribute('panel',{text:`#Not quite.\n${P[i].name} is ${P[i].group==='inner'?'small, rocky and close to the Sun':'a giant world made of gas and ice, far from the Sun'}. Try the other group!`,accent:'#d64545'});}};
+    makeButton(ctrlEl,{label:'Inner (rocky)',w:.6,h:.11,bg:'#b5602e',pos:'0 -0.02 0.004',onClick:()=>answer('inner')});
+    makeButton(ctrlEl,{label:'Outer (giant)',w:.6,h:.11,bg:'#3a6fc4',pos:'0 -0.17 0.004',onClick:()=>answer('outer')});
+    show();}},
+
+ {title:'Real sizes',body:'In the model, the planets were squished close together so they would fit. Now look at their REAL sizes compared to each other.\n\nThat giant glowing wall ahead is the SUN, at the same scale. About 109 Earths would fit across it!\n\nLook along the row of planets. Find Earth. Then find Jupiter.\n\nLook at your control panel for how far apart they really are.',
+  scene:'sizes',
+  setup(){showInspect(-1);info('#If Earth were this small ball (10 cm):\n• the Sun would be 11 m wide, about 1.2 km away\n• Jupiter would be about 6 km away\n• Neptune would be about 35 km away!\n\nSpace is mostly empty space.',.6);}},
+
+ {title:'How do we explore?',body:'Nobody has ever travelled to another planet. So how do we know all this?\n\nScientists send TECHNOLOGY to explore for us. Click each type on your control panel to learn how it works.\n\nWhat we learn about other planets also helps us understand Earth: its weather, climate and water.\n\n(Learn about all 4 to unlock Next.)',
+  gate:()=>S.tech.size===4,
+  setup(){showInspect(-1);probe.visible=true;
+    const fb=info('Click a type of space technology.',.34);
+    TECH.forEach(([n,t],k)=>makeButton(ctrlEl,{label:(S.tech.has(k)?'✓ ':'')+n,w:.37,h:.09,size:30,bg:S.tech.has(k)?'#2a9d5c':'#2f5fd0',pos:`${k%2?.195:-.195} ${-.02-Math.floor(k/2)*.12} 0.004`,
+      onClick:(el)=>{S.tech.add(k);chime();fb.setAttribute('panel',{text:t});el.setAttribute('panel',{bg:'#2a9d5c',text:'✓ '+n});updateNav();}}));}},
+
+ quizStep(1,{text:'Which planet is the LARGEST?',opts:['Saturn','Jupiter','Neptune'],correct:1,explain:'Jupiter is the biggest planet. More than 1,300 Earths could fit inside it.'}),
+ quizStep(2,{text:'This is Mars.\n\nWhich group does Mars belong to?',show:3,opts:['Inner rocky planets','Outer giant planets','It is not a planet'],correct:0,explain:'Mars is small, rocky and the 4th planet from the Sun, so it is an inner planet.'}),
+ quizStep(3,{text:'Neptune takes 165 Earth years to go around the Sun. Earth takes 1 year.\n\nWhy does Neptune take so much longer?',show:7,opts:['It is much farther from the Sun','It is heavier than Earth','It spins more slowly'],correct:0,explain:'Neptune is about 30 times farther from the Sun than Earth, so its path is much longer, and it also moves more slowly.'}),
+ quizStep(4,{text:'How do scientists know Mars once had lakes and rivers?',show:3,opts:['Rovers studied its rocks','Astronauts walked on Mars','You can see the lakes from Earth'],correct:0,explain:'Rovers like Curiosity and Perseverance studied rocks that could only have formed in water. No person has been to Mars yet.'}),
+
+ {title:'Mission complete!',body:()=>`You scored ${S.score} out of 4 on the checks.\n\n#Exit ticket\nTake off your headset. On paper:\n1. Choose one planet. Describe two facts about it.\n2. Explain how scientists learned one of those facts (which technology?).\n\nFree explore: click any planet to visit it again.`,
+  setup(){showInspect(-1);
+    info(`#Score: ${S.score} / 4\nFree explore: click any planet in the model.`,.24);
+    this.onPlanet=i=>{showInspect(i);mainEl.setAttribute('panel',{title:P[i].name,text:planetInfo(i)});chime();};
+    makeButton(ctrlEl,{label:'Back to my results',w:.6,h:.09,size:30,bg:'#5d6b8a',pos:'0 -0.02 0.004',onClick:()=>go(S.step)});
+    makeButton(ctrlEl,{label:'Start over',w:.6,h:.09,size:30,bg:'#7a8a99',pos:'0 -0.15 0.004',onClick:()=>{Object.assign(S,{score:0,answered:{},visited:new Set(),sortList:[],sortI:0,tech:new Set(),sel:-1});go(0);}});}}
+];
+
+function updateNav(){
+  const st=steps[S.step],locked=st.gate&&!st.gate(),last=S.step===steps.length-1;
+  backBtn.object3D.visible=S.step>0;backBtn.classList.toggle('clickable',S.step>0);
+  nextBtn.object3D.visible=!last;nextBtn.classList.toggle('clickable',!last);
+  nextBtn.setAttribute('panel',{bg:locked?'#8592a8':'#2a9d5c',text:locked?'Next (locked)':'Next'});
+  progEl.setAttribute('panel',{text:`Step ${S.step+1} of ${steps.length}`});
+}
+function setMode(m){
+  mode=m;const orr=m==='orrery';
+  orreryEl.object3D.visible=orr;inspect.visible=orr;sizeScene.visible=!orr;
+  planetEls.forEach(el=>el.classList.toggle('clickable',orr));
+}
+function go(i,keepBoard){
+  const prevSel=S.sel;
+  S.step=Math.max(0,Math.min(steps.length-1,i));const st=steps[S.step];
+  st.onPlanet=null;probe.visible=false;setMode(st.scene==='sizes'?'sizes':'orrery');
+  clearControls();
+  if(!keepBoard)mainEl.setAttribute('panel',{title:st.title,text:typeof st.body==='function'?st.body():st.body});
+  st.setup&&st.setup.call(st);
+  if(keepBoard&&prevSel>=0)showInspect(prevSel);
+  updateNav();
+}
+
+/* ---------- scene building ---------- */
+function starfield(){
+  const n=2500,pos=new Float32Array(n*3),col=new Float32Array(n*3);
+  for(let i=0;i<n;i++){const u=rnd()*2-1,t=rnd()*Math.PI*2,r=90,s=Math.sqrt(1-u*u);pos.set([r*s*Math.cos(t),r*u,r*s*Math.sin(t)],i*3);const b=.6+rnd()*.4;col.set([b,b,b*(.9+rnd()*.2)],i*3);}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.BufferAttribute(pos,3));g.setAttribute('color',new THREE.BufferAttribute(col,3));
+  return new THREE.Points(g,new THREE.PointsMaterial({size:2,sizeAttenuation:false,vertexColors:true}));
+}
+function buildOrrery(){
+  orrery=orreryEl.object3D;
+  orrery.add(sunMesh(.11));
+  const light=new THREE.PointLight('#fff4dd',3,0,0);orrery.add(light);
+  const ringMat=new THREE.LineBasicMaterial({color:'#6f88c9',transparent:true,opacity:.45});
+  P.forEach((p,i)=>{
+    const pts=[];for(let k=0;k<=96;k++){const a=k/96*Math.PI*2;pts.push(new THREE.Vector3(Math.cos(a)*p.orbit,0,Math.sin(a)*p.orbit));}
+    orrery.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),ringMat));
+    const el=document.createElement('a-entity');el.classList.add('clickable');orreryEl.appendChild(el);
+    const g=planetMesh(i,p.r);
+    const hit=new THREE.Mesh(new THREE.SphereGeometry(Math.max(p.r*1.6,.07),12,8),new THREE.MeshBasicMaterial({transparent:true,opacity:0,depthWrite:false}));g.add(hit);
+    el.setObject3D('mesh',g);
+    const lb=label(el.object3D,p.name,0,p.r+(p.ring?.08:.06),0,{w:.2,h:.055,size:36});
+    el.userData={angle:rnd()*Math.PI*2,i};
+    el.addEventListener('mouseenter',()=>el.object3D.scale.setScalar(1.3));el.addEventListener('mouseleave',()=>el.object3D.scale.setScalar(1));
+    el.addEventListener('click',()=>{const t=performance.now();if(t-lastClick<220)return;lastClick=t;selectPlanet(i);});
+    planetEls.push(el);
+  });
+  // asteroid belt
+  const n=700,pos=new Float32Array(n*3);
+  for(let k=0;k<n;k++){const a=rnd()*Math.PI*2,r=.62+rnd()*.1;pos.set([Math.cos(a)*r,(rnd()-.5)*.02,Math.sin(a)*r],k*3);}
+  const bg=new THREE.BufferGeometry();bg.setAttribute('position',new THREE.BufferAttribute(pos,3));
+  orrery.add(new THREE.Points(bg,new THREE.PointsMaterial({color:'#b9a98f',size:.008})));
+  label(orrery,'asteroid belt',.67,.05,0,{w:.24,h:.05,size:32,bg:'rgba(80,70,50,.8)'});
+  // selection ring around the inspected planet
+  selRing=new THREE.Mesh(new THREE.TorusGeometry(.32,.006,8,64),new THREE.MeshBasicMaterial({color:'#ffd166'}));
+  inspect.add(selRing);
+}
+function buildSizes(){
+  const root=sizeScene,unit=.1/12742; // metres per km: Earth = 10 cm
+  const sun=sunMesh(1391000*unit/2);sun.position.set(0,3,-9.5);sun.children[1].scale.set(17,17,1);root.add(sun);
+  label(root,'The Sun (to scale)',1.7,0.55,-3.2,{w:.7,h:.13,size:60,bg:'rgba(10,25,55,.85)'});
+  const light=new THREE.DirectionalLight('#fff4dd',2.2);light.position.set(1,3,4);root.add(light);
+  let x=-1.65;
+  P.forEach((p,i)=>{
+    const r=DIAM[p.name]*unit/2;x+=r+.12+(p.ring?r*1.25:0);
+    const g=planetMesh(i,r);g.position.set(x,1.35,-2.3);root.add(g);
+    label(root,p.name,x,1.35-Math.max(r,.05)-.09,-2.25,{w:.24,h:.06,size:36});
+    x+=r+(p.ring?r*1.25:0);
+  });
+}
+function buildProbe(){
+  const g=new THREE.Group(),m=c=>new THREE.MeshStandardMaterial({color:c,roughness:.5,metalness:.4});
+  const body=new THREE.Mesh(new THREE.BoxGeometry(.18,.14,.14),m('#d9b44a'));g.add(body);
+  for(const s of [-1,1]){const pnl=new THREE.Mesh(new THREE.BoxGeometry(.32,.005,.13),m('#2b4fa8'));pnl.position.x=s*.26;g.add(pnl);}
+  const dish=new THREE.Mesh(new THREE.SphereGeometry(.09,24,12,0,Math.PI*2,0,1.1),new THREE.MeshStandardMaterial({color:'#eeeeee',side:THREE.DoubleSide}));dish.position.y=.12;g.add(dish);
+  const ant=new THREE.Mesh(new THREE.CylinderGeometry(.004,.004,.12),m('#999'));ant.position.y=.2;g.add(ant);
+  g.position.set(.15,1.9,-2.5);return g;
+}
+
+let lastT=0;
+AFRAME.registerComponent('space-tick',{
+  tick(){
+    const cam=this.el.camera;if(!cam||!orrery)return;cam.getWorldPosition(camPos);
+    for(const m of BILL)if(m.parent)m.lookAt(camPos);
+    const now=performance.now(),dt=Math.min(.05,lastT?(now-lastT)/1000:0);lastT=now;
+    if(mode==='orrery'){
+      for(const el of planetEls){const d=el.userData,p=P[d.i];d.angle+=dt*.15/p.years;el.object3D.position.set(Math.cos(d.angle)*p.orbit,0,-Math.sin(d.angle)*p.orbit);
+        const sp=el.getObject3D('mesh').userData.spinner;if(sp)sp.rotation.y+=dt*.5;}
+      for(const c of inspect.children)if(c.userData.spinner)c.userData.spinner.rotation.y+=dt*.25;
+      selRing.rotation.x=Math.PI/2;selRing.rotation.z+=dt*.3;
+      if(probe.visible)probe.rotation.y+=dt*.4;
+    }else{for(const c of sizeScene.children)if(c.userData&&c.userData.spinner)c.userData.spinner.rotation.y+=dt*.2;}
+  }
+});
+
+function buildScene(){
+  const scene=document.querySelector('a-scene'),root=scene.object3D;
+  root.add(starfield());
+  orreryEl=document.getElementById('orrery');
+  inspect=new THREE.Group();inspect.position.set(.15,1.9,-2.5);root.add(inspect);
+  sizeScene=new THREE.Group();root.add(sizeScene);
+  buildOrrery();buildSizes();probe=buildProbe();probe.visible=false;root.add(probe);
+  mainEl=document.getElementById('main');ctrlEl=document.getElementById('controls');
+  const nav=document.getElementById('nav');
+  backBtn=makeButton(nav,{label:'Back',w:.32,h:.11,pos:'-0.42 0 0',bg:'#5d6b8a',onClick:()=>go(S.step-1)});
+  nextBtn=makeButton(nav,{label:'Next',w:.42,h:.11,pos:'0.36 0 0',bg:'#2a9d5c',onClick:()=>{const st=steps[S.step];if(st.gate&&!st.gate()){buzz();return;}go(S.step+1);}});
+  progEl=makePanel(nav,{w:.4,h:.07,text:'',size:30,align:'center',valign:'middle',bg:'none',color:'#c9d6f2'},'0 -0.1 0');
+  go(0);document.getElementById('loading').remove();
+}
+document.addEventListener('DOMContentLoaded',()=>{
+  const scene=document.querySelector('a-scene');
+  if(scene.hasLoaded)buildScene();else scene.addEventListener('loaded',buildScene);
+  scene.addEventListener('enter-vr',()=>{document.getElementById('hint').style.display='none';});
+  document.getElementById('hideHint').addEventListener('click',()=>{document.getElementById('hint').style.display='none';});
+});
+}
+</script>
+
+<a-scene space-tick renderer="antialias: true" background="color: #050b18" cursor="rayOrigin: mouse" raycaster="objects: .clickable"
+  vr-mode-ui="enabled: true" loading-screen="enabled: false" webxr="referenceSpaceType: local-floor">
+  <a-entity id="rig">
+    <a-entity camera look-controls="magicWindowTrackingEnabled: false" wasd-controls="enabled: false" position="0 1.6 0.9"></a-entity>
+    <a-entity laser-controls="hand: right; model: false" raycaster="objects: .clickable; far: 8; lineColor: #ffd166; lineOpacity: 0.9"></a-entity>
+    <a-entity laser-controls="hand: left; model: false" raycaster="objects: .clickable; far: 8; lineColor: #ffd166; lineOpacity: 0.9"></a-entity>
+  </a-entity>
+  <a-entity light="type: ambient; intensity: 0.35"></a-entity>
+  <a-entity light="type: directional; intensity: 0.6; color: #dfe8ff" position="0 3 2"></a-entity>
+
+  <!-- solar system model, tilted toward the student -->
+  <a-entity id="orrery" position="0.15 1.0 -2.5" rotation="18 0 0"></a-entity>
+
+  <!-- mission board on the left -->
+  <a-entity position="-1.75 1.55 -1.55" rotation="0 42 0">
+    <a-box position="0 0 -0.03" width="1.32" height="1.12" depth="0.04" color="#2a3f73"></a-box>
+    <a-entity id="main" panel="w: 1.24; h: 1.04; size: 34; pad: 34; radius: 0.03; accent: #2f5fd0"></a-entity>
+    <a-entity id="nav" position="0 -0.68 0"></a-entity>
+  </a-entity>
+
+  <!-- control station on the right -->
+  <a-entity id="controls" position="1.15 1.0 -0.85" rotation="-22 -42 0"></a-entity>
+</a-scene>
+</body>
+</html>
